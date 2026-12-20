@@ -38,6 +38,9 @@ AUTH_PASSWORD = os.environ.get("AUTH_PASSWORD", "")
 SESSION_TTL = max(60, int(os.environ.get("SESSION_TTL", "604800")))
 TRUST_PROXY = os.environ.get("TRUST_PROXY", "1").strip().lower() in ("1", "true", "yes", "on")
 DEFAULT_BILLING_START_DAY = max(1, min(31, int(os.environ.get("BILLING_START_DAY", "1"))))
+MINUTE_RETENTION_DAYS = max(1, int(os.environ.get("MINUTE_RETENTION_DAYS", "7")))
+HOURLY_RETENTION_DAYS = max(1, int(os.environ.get("HOURLY_RETENTION_DAYS", "365")))
+VALID_GRANULARITIES = ("1m", "5m", "15m", "1h", "1d", "1w", "1mo")
 
 NFT_TABLE = "lan_monitor"
 SESSION_COOKIE = "lan_monitor_session"
@@ -340,10 +343,72 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
   }
   .edit-btn:hover { background: var(--border); color: var(--text); }
   .bar-wrap { width: 90px; height: 6px; background: var(--bar-bg); border-radius: 3px; overflow: hidden; display: inline-block; vertical-align: middle; margin-left: 8px; }
-  .bar-fill { height: 100%; background: var(--accent); }
+  .bar-fill { display: block; height: 100%; background: var(--accent); }
   .daily-table { width: 100%; max-width: 680px; border-collapse: collapse; font-size: 0.84rem; }
   .daily-table th, .daily-table td { padding: 5px 8px; border-bottom: 1px solid var(--border); }
   .daily-table tr:last-child td { border-bottom: none; }
+  .detail-panel { display: flex; flex-direction: column; gap: 10px; }
+  .detail-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+  .detail-title { font-weight: 600; font-size: 0.92rem; }
+  .detail-sub { font-size: 0.8rem; color: var(--muted); }
+  .gran-group { display: flex; flex-wrap: wrap; gap: 4px; }
+  .gran-btn { padding: 4px 8px; font-size: 0.78rem; border-radius: 5px; }
+  .legend-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; font-size: 0.82rem; }
+  .legend-toggles { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .legend-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 3px 8px;
+    font-size: 0.78rem;
+    border-radius: 999px;
+    background: var(--card);
+    border: 1px solid var(--border);
+    color: var(--text);
+  }
+  .legend-btn.off { opacity: 0.45; }
+  .swatch { width: 10px; height: 10px; border-radius: 2px; display: inline-block; }
+  .swatch.rx { background: var(--rx); }
+  .swatch.tx { background: var(--tx); }
+  .chart-box {
+    position: relative;
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 10px 10px 6px;
+    overflow: hidden;
+  }
+  .chart-svg { width: 100%; height: 220px; display: block; touch-action: pan-y; }
+  .chart-grid { stroke: var(--border); stroke-width: 1; stroke-dasharray: 2,3; }
+  .chart-axis { fill: var(--muted); font-size: 10.5px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+  .chart-bar-rx { fill: var(--rx); }
+  .chart-bar-tx { fill: var(--tx); }
+  .chart-hover-col { fill: var(--accent); opacity: 0.12; pointer-events: none; }
+  .chart-tooltip {
+    position: absolute;
+    pointer-events: none;
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 6px 9px;
+    font-size: 0.78rem;
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.15);
+    z-index: 5;
+    white-space: nowrap;
+    display: none;
+  }
+  .chart-empty {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--muted);
+    font-size: 0.85rem;
+    pointer-events: none;
+  }
+  .detail-breakdown summary { cursor: pointer; font-size: 0.82rem; color: var(--muted); user-select: none; }
+  .detail-breakdown[open] summary { margin-bottom: 6px; color: var(--text); }
   .status { font-size: 0.82rem; color: var(--muted); margin-top: 10px; display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
   .empty { text-align: center; padding: 28px; color: var(--muted); }
   .saved-msg { color: var(--rx); font-size: 0.82rem; }
@@ -434,7 +499,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
   </div>
 
   <div class="status">
-    <span>Click any device row for its daily breakdown. Local LAN traffic is excluded.</span>
+    <span>Click any device row for its usage chart &amp; breakdown. Local LAN traffic is excluded.</span>
     <span id="updatedAt"></span>
   </div>
 </div>
@@ -444,6 +509,23 @@ let currentPeriod = "30d";
 let billingOffset = 0;
 let billingStartDay = 1;
 let expandedIp = null;
+let expandedLabel = "";
+let expandedGranularity = null;
+let chartSeries = { rx: true, tx: true };
+let lastDeviceLabels = {};
+const GRANULARITIES = [
+  { id: "1m", label: "1m" },
+  { id: "5m", label: "5m" },
+  { id: "15m", label: "15m" },
+  { id: "1h", label: "1h" },
+  { id: "1d", label: "1d" },
+  { id: "1w", label: "1w" },
+  { id: "1mo", label: "1mo" },
+];
+
+function effectiveGranularity() {
+  return expandedGranularity || (currentPeriod === "today" ? "15m" : "1d");
+}
 
 function isBillingPeriod() {
   return currentPeriod === "billing" || currentPeriod.startsWith("billing:");
@@ -553,9 +635,11 @@ async function loadUsage() {
   }
 
   const maxTotal = Math.max(1, ...devices.map(d => d.total_bytes || 0));
+  lastDeviceLabels = {};
   tbody.innerHTML = "";
   for (const d of devices) {
     const label = d.display_name || d.ip;
+    lastDeviceLabels[d.ip] = label;
     const pct = Math.max(1, Math.round((d.total_bytes / maxTotal) * 100));
     const tr = document.createElement("tr");
     tr.className = "device-row";
@@ -597,6 +681,198 @@ async function loadUsage() {
   }
 }
 
+function niceMax(v) {
+  if (v <= 0) return 1024;
+  const units = [1, 1024, 1024 ** 2, 1024 ** 3, 1024 ** 4, 1024 ** 5];
+  let u = 1;
+  for (const cand of units) {
+    if (v >= cand) u = cand;
+  }
+  const scaled = v / u;
+  const steps = [1, 2, 2.5, 4, 5, 8, 10, 20, 25, 50, 100, 200, 250, 500, 1024];
+  for (const s of steps) {
+    if (scaled <= s) return s * u;
+  }
+  return Math.ceil(scaled / 100) * 100 * u;
+}
+
+function fmtBytesShort(b) {
+  b = Number(b || 0);
+  if (b === 0) return "0";
+  if (b < 1024) return Math.round(b) + " B";
+  const units = ["KiB", "MiB", "GiB", "TiB", "PiB"];
+  let i = -1;
+  do { b /= 1024; i++; } while (b >= 1024 && i < units.length - 1);
+  return (b >= 10 || Number.isInteger(b) ? b.toFixed(0) : b.toFixed(1)) + " " + units[i];
+}
+
+function renderTimeseriesChart(container, data) {
+  const points = data.points || [];
+  const width = Math.max(360, Math.min(1060, container.clientWidth ? container.clientWidth - 20 : 880));
+  const height = 220;
+  const padL = 62;
+  const padR = 14;
+  const padT = 14;
+  const padB = 34;
+  const plotW = width - padL - padR;
+  const plotH = height - padT - padB;
+
+  const vals = points.map(pt => (chartSeries.rx ? pt.rx_bytes : 0) + (chartSeries.tx ? pt.tx_bytes : 0));
+  const rawMax = Math.max(0, ...vals);
+  const yMax = niceMax(rawMax);
+  const hasAny = rawMax > 0;
+
+  const svgNS = "http://www.w3.org/2000/svg";
+  const el = (tag, attrs = {}) => {
+    const node = document.createElementNS(svgNS, tag);
+    for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, String(v));
+    return node;
+  };
+
+  const svg = el("svg", {
+    class: "chart-svg",
+    viewBox: `0 0 ${width} ${height}`,
+    preserveAspectRatio: "xMidYMid meet",
+  });
+
+  // Y gridlines & labels
+  const yTicks = 4;
+  for (let i = 0; i <= yTicks; i++) {
+    const frac = i / yTicks;
+    const y = padT + plotH - frac * plotH;
+    svg.appendChild(el("line", { class: "chart-grid", x1: padL, y1: y, x2: width - padR, y2: y }));
+    const txt = el("text", { class: "chart-axis", x: padL - 8, y: y + 3.5, "text-anchor": "end" });
+    txt.textContent = fmtBytesShort(yMax * frac);
+    svg.appendChild(txt);
+  }
+
+  const n = points.length || 1;
+  const slotW = plotW / n;
+  const barW = Math.max(1.5, Math.min(28, slotW * 0.72));
+
+  // Bars
+  for (let i = 0; i < points.length; i++) {
+    const pt = points[i];
+    const rx = chartSeries.rx ? pt.rx_bytes : 0;
+    const tx = chartSeries.tx ? pt.tx_bytes : 0;
+    const x = padL + i * slotW + (slotW - barW) / 2;
+    let curY = padT + plotH;
+    if (rx > 0) {
+      const h = Math.max(1, (rx / yMax) * plotH);
+      curY -= h;
+      svg.appendChild(el("rect", { class: "chart-bar-rx", x, y: curY, width: barW, height: h, rx: 1 }));
+    }
+    if (tx > 0) {
+      const h = Math.max(1, (tx / yMax) * plotH);
+      curY -= h;
+      svg.appendChild(el("rect", { class: "chart-bar-tx", x, y: curY, width: barW, height: h, rx: 1 }));
+    }
+  }
+
+  // X ticks (non-overlapping)
+  if (points.length > 0) {
+    const maxSampleLen = Math.max(...points.map(p => (p.label || "").length), 4);
+    const minLabelPx = maxSampleLen * 7.2 + 12;
+    const maxTicks = Math.max(2, Math.floor(plotW / minLabelPx));
+    const stepIdx = Math.max(1, Math.ceil(points.length / maxTicks));
+    for (let i = 0; i < points.length; i += stepIdx) {
+      const cx = padL + i * slotW + slotW / 2;
+      const txt = el("text", { class: "chart-axis", x: cx, y: height - 10, "text-anchor": "middle" });
+      txt.textContent = points[i].label;
+      svg.appendChild(txt);
+    }
+    const lastIdx = points.length - 1;
+    if (lastIdx % stepIdx !== 0 && (points.length - 1) - Math.floor(lastIdx / stepIdx) * stepIdx >= Math.ceil(stepIdx / 2)) {
+      const cx = padL + lastIdx * slotW + slotW / 2;
+      const txt = el("text", { class: "chart-axis", x: cx, y: height - 10, "text-anchor": "end" });
+      txt.textContent = points[lastIdx].label;
+      svg.appendChild(txt);
+    }
+  }
+
+  // Hover highlight rect
+  const hoverRect = el("rect", {
+    class: "chart-hover-col",
+    x: padL,
+    y: padT,
+    width: slotW,
+    height: plotH,
+    visibility: "hidden",
+  });
+  svg.appendChild(hoverRect);
+
+  // Hit area
+  const hit = el("rect", {
+    x: padL,
+    y: padT,
+    width: plotW,
+    height: plotH,
+    fill: "transparent",
+    style: "cursor:crosshair",
+  });
+  svg.appendChild(hit);
+
+  container.innerHTML = "";
+  container.appendChild(svg);
+
+  const tooltip = document.createElement("div");
+  tooltip.className = "chart-tooltip";
+  container.appendChild(tooltip);
+
+  if (!hasAny) {
+    const empty = document.createElement("div");
+    empty.className = "chart-empty";
+    empty.textContent = "No traffic recorded in this time window.";
+    container.appendChild(empty);
+  }
+
+  function showAt(clientX) {
+    if (!points.length) return;
+    const rect = svg.getBoundingClientRect();
+    const scaleX = width / rect.width;
+    const mx = (clientX - rect.left) * scaleX;
+    let idx = Math.floor((mx - padL) / slotW);
+    if (idx < 0 || idx >= points.length) {
+      hideTip();
+      return;
+    }
+    hoverRect.setAttribute("x", String(padL + idx * slotW));
+    hoverRect.setAttribute("visibility", "visible");
+    const pt = points[idx];
+    const shownTotal = (chartSeries.rx ? pt.rx_bytes : 0) + (chartSeries.tx ? pt.tx_bytes : 0);
+    tooltip.innerHTML = `
+      <div style="font-weight:600;margin-bottom:3px;" class="mono">${esc(pt.tooltip || pt.label)}</div>
+      <div><span class="rx">Download:</span> ${fmtBytes(pt.rx_bytes)}</div>
+      <div><span class="tx">Upload:</span> ${fmtBytes(pt.tx_bytes)}</div>
+      <div style="border-top:1px solid var(--border);margin-top:3px;padding-top:3px;font-weight:600;">Total: ${fmtBytes(shownTotal)}</div>
+    `;
+    tooltip.style.display = "block";
+    const boxRect = container.getBoundingClientRect();
+    let left = clientX - boxRect.left + 12;
+    const tipW = tooltip.offsetWidth || 160;
+    if (left + tipW > boxRect.width - 8) {
+      left = clientX - boxRect.left - tipW - 12;
+    }
+    tooltip.style.left = Math.max(8, left) + "px";
+    tooltip.style.top = "12px";
+  }
+
+  function hideTip() {
+    hoverRect.setAttribute("visibility", "hidden");
+    tooltip.style.display = "none";
+  }
+
+  hit.addEventListener("mousemove", (e) => showAt(e.clientX));
+  hit.addEventListener("mouseleave", hideTip);
+  hit.addEventListener("touchstart", (e) => {
+    if (e.touches && e.touches[0]) showAt(e.touches[0].clientX);
+  }, { passive: true });
+  hit.addEventListener("touchmove", (e) => {
+    if (e.touches && e.touches[0]) showAt(e.touches[0].clientX);
+  }, { passive: true });
+  hit.addEventListener("touchend", hideTip, { passive: true });
+}
+
 async function appendDailyRow(ip, afterTr) {
   const existing = document.querySelector("tr.detail-row");
   if (existing) existing.remove();
@@ -604,29 +880,114 @@ async function appendDailyRow(ip, afterTr) {
   detailTr.className = "detail-row";
   const td = document.createElement("td");
   td.colSpan = 7;
-  td.innerHTML = '<span class="muted">Loading daily breakdown...</span>';
+  td.innerHTML = '<span class="muted">Loading usage chart...</span>';
   detailTr.appendChild(td);
   afterTr.after(detailTr);
 
-  const res = await apiFetch(`/api/daily?ip=${encodeURIComponent(ip)}&period=${encodeURIComponent(currentPeriod)}`);
+  const gran = effectiveGranularity();
+  const res = await apiFetch(
+    `/api/timeseries?ip=${encodeURIComponent(ip)}&granularity=${encodeURIComponent(gran)}&period=${encodeURIComponent(currentPeriod)}`
+  );
+  if (expandedIp !== ip || !detailTr.isConnected) return;
   const data = await res.json();
-  const rows = data.days || [];
-  if (!rows.length) {
-    td.innerHTML = '<span class="muted">No daily entries.</span>';
-    return;
+  const points = data.points || [];
+  const totals = data.totals || { rx_bytes: 0, tx_bytes: 0, total_bytes: 0 };
+  const label = lastDeviceLabels[ip] || expandedLabel || ip;
+
+  const panel = document.createElement("div");
+  panel.className = "detail-panel";
+
+  const header = document.createElement("div");
+  header.className = "detail-header";
+  header.innerHTML = `
+    <div>
+      <div class="detail-title">${esc(label)} <span class="mono muted">${esc(ip)}</span></div>
+      <div class="detail-sub">${esc(data.range_label || "")}</div>
+    </div>
+  `;
+
+  const granGroup = document.createElement("div");
+  granGroup.className = "gran-group";
+  for (const g of GRANULARITIES) {
+    const btn = document.createElement("button");
+    btn.className = "gran-btn" + (data.granularity === g.id ? " active" : "");
+    btn.textContent = g.label;
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      expandedGranularity = g.id;
+      appendDailyRow(ip, afterTr);
+    });
+    granGroup.appendChild(btn);
   }
-  let html = `<div style="margin-bottom:6px;font-weight:600;">Daily breakdown for <span class="mono">${esc(ip)}</span></div>`;
-  html += '<table class="daily-table"><thead><tr><th>Date</th><th class="num">Download</th><th class="num">Upload</th><th class="num">Total</th></tr></thead><tbody>';
-  for (const r of rows) {
-    html += `<tr>
-      <td class="mono">${esc(r.date)}</td>
-      <td class="num rx">${fmtBytes(r.rx_bytes)}</td>
-      <td class="num tx">${fmtBytes(r.tx_bytes)}</td>
-      <td class="num">${fmtBytes(r.total_bytes)}</td>
-    </tr>`;
+  header.appendChild(granGroup);
+  panel.appendChild(header);
+
+  const legendRow = document.createElement("div");
+  legendRow.className = "legend-row";
+  const toggles = document.createElement("div");
+  toggles.className = "legend-toggles";
+
+  const rxBtn = document.createElement("button");
+  rxBtn.className = "legend-btn" + (chartSeries.rx ? "" : " off");
+  rxBtn.innerHTML = `<span class="swatch rx"></span>Download: <strong>${fmtBytes(totals.rx_bytes)}</strong>`;
+
+  const txBtn = document.createElement("button");
+  txBtn.className = "legend-btn" + (chartSeries.tx ? "" : " off");
+  txBtn.innerHTML = `<span class="swatch tx"></span>Upload: <strong>${fmtBytes(totals.tx_bytes)}</strong>`;
+
+  const totalSpan = document.createElement("span");
+  totalSpan.className = "muted";
+  totalSpan.innerHTML = `Total: <strong style="color:var(--text)">${fmtBytes(totals.total_bytes)}</strong>`;
+
+  toggles.appendChild(rxBtn);
+  toggles.appendChild(txBtn);
+  legendRow.appendChild(toggles);
+  legendRow.appendChild(totalSpan);
+  panel.appendChild(legendRow);
+
+  const chartBox = document.createElement("div");
+  chartBox.className = "chart-box";
+  panel.appendChild(chartBox);
+
+  const nonZero = points.filter(pt => (pt.total_bytes || 0) > 0).slice().reverse();
+  if (nonZero.length) {
+    const details = document.createElement("details");
+    details.className = "detail-breakdown";
+    const summary = document.createElement("summary");
+    summary.textContent = `Show breakdown table (${nonZero.length} active bucket${nonZero.length === 1 ? "" : "s"})`;
+    details.appendChild(summary);
+    let tbl = '<table class="daily-table"><thead><tr><th>Time / Date</th><th class="num">Download</th><th class="num">Upload</th><th class="num">Total</th></tr></thead><tbody>';
+    for (const r of nonZero) {
+      tbl += `<tr>
+        <td class="mono">${esc(r.tooltip || r.label)}</td>
+        <td class="num rx">${fmtBytes(r.rx_bytes)}</td>
+        <td class="num tx">${fmtBytes(r.tx_bytes)}</td>
+        <td class="num">${fmtBytes(r.total_bytes)}</td>
+      </tr>`;
+    }
+    tbl += "</tbody></table>";
+    const wrap = document.createElement("div");
+    wrap.innerHTML = tbl;
+    details.appendChild(wrap);
+    panel.appendChild(details);
   }
-  html += "</tbody></table>";
-  td.innerHTML = html;
+
+  td.innerHTML = "";
+  td.appendChild(panel);
+  renderTimeseriesChart(chartBox, data);
+
+  rxBtn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    chartSeries.rx = !chartSeries.rx;
+    rxBtn.classList.toggle("off", !chartSeries.rx);
+    renderTimeseriesChart(chartBox, data);
+  });
+  txBtn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    chartSeries.tx = !chartSeries.tx;
+    txBtn.classList.toggle("off", !chartSeries.tx);
+    renderTimeseriesChart(chartBox, data);
+  });
 }
 
 async function toggleDaily(ip, tr) {
@@ -637,6 +998,7 @@ async function toggleDaily(ip, tr) {
     return;
   }
   expandedIp = ip;
+  expandedLabel = lastDeviceLabels[ip] || ip;
   await appendDailyRow(ip, tr);
 }
 
@@ -944,73 +1306,129 @@ def cleanup_nft() -> int:
     return 0
 
 
+_db_initialized = False
+_db_init_lock = threading.Lock()
+
+
+def init_db() -> None:
+    global _db_initialized
+    if _db_initialized:
+        return
+    with _db_init_lock:
+        if _db_initialized:
+            return
+        parent = os.path.dirname(DB_PATH)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        conn = sqlite3.connect(DB_PATH, timeout=30.0)
+        try:
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA journal_mode=WAL;")
+            conn.execute("PRAGMA synchronous=FULL;")
+            conn.execute("PRAGMA busy_timeout=5000;")
+            conn.execute("PRAGMA wal_autocheckpoint=100;")
+            check = conn.execute("PRAGMA quick_check;").fetchone()
+            check_val = str(check[0]) if check else "unknown"
+            if check_val.lower() != "ok":
+                log(f"WARNING: SQLite PRAGMA quick_check returned: {check_val}")
+            else:
+                log("SQLite PRAGMA quick_check: ok (journal_mode=WAL, synchronous=FULL)")
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS daily_usage (
+                    date TEXT NOT NULL,
+                    ip TEXT NOT NULL,
+                    rx_bytes INTEGER NOT NULL DEFAULT 0,
+                    tx_bytes INTEGER NOT NULL DEFAULT 0,
+                    rx_packets INTEGER NOT NULL DEFAULT 0,
+                    tx_packets INTEGER NOT NULL DEFAULT 0,
+                    PRIMARY KEY (date, ip)
+                )
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS minute_usage (
+                    ip TEXT NOT NULL,
+                    ts INTEGER NOT NULL,
+                    rx_bytes INTEGER NOT NULL DEFAULT 0,
+                    tx_bytes INTEGER NOT NULL DEFAULT 0,
+                    rx_packets INTEGER NOT NULL DEFAULT 0,
+                    tx_packets INTEGER NOT NULL DEFAULT 0,
+                    PRIMARY KEY (ip, ts)
+                )
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS hourly_usage (
+                    ip TEXT NOT NULL,
+                    ts INTEGER NOT NULL,
+                    rx_bytes INTEGER NOT NULL DEFAULT 0,
+                    tx_bytes INTEGER NOT NULL DEFAULT 0,
+                    rx_packets INTEGER NOT NULL DEFAULT 0,
+                    tx_packets INTEGER NOT NULL DEFAULT 0,
+                    PRIMARY KEY (ip, ts)
+                )
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS devices (
+                    ip TEXT PRIMARY KEY,
+                    mac TEXT,
+                    hostname TEXT,
+                    custom_name TEXT,
+                    first_seen TEXT,
+                    last_seen TEXT
+                )
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS settings (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL
+                )
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS sessions (
+                    token_hash TEXT PRIMARY KEY,
+                    username TEXT NOT NULL,
+                    created_at INTEGER NOT NULL,
+                    expires_at INTEGER NOT NULL
+                )
+                """
+            )
+            now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO devices (ip, hostname, first_seen, last_seen)
+                VALUES (?, 'gateway', ?, ?)
+                """,
+                (GATEWAY_IP, now_str, now_str),
+            )
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO settings (key, value)
+                VALUES ('billing_start_day', ?)
+                """,
+                (str(DEFAULT_BILLING_START_DAY),),
+            )
+            conn.commit()
+            _db_initialized = True
+        finally:
+            conn.close()
+
+
 def open_db() -> sqlite3.Connection:
-    parent = os.path.dirname(DB_PATH)
-    if parent:
-        os.makedirs(parent, exist_ok=True)
+    init_db()
     conn = sqlite3.connect(DB_PATH, timeout=30.0)
     conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode=WAL;")
     conn.execute("PRAGMA busy_timeout=5000;")
-    conn.execute(
-        """
-        CREATE TABLE IF NOT EXISTS daily_usage (
-            date TEXT NOT NULL,
-            ip TEXT NOT NULL,
-            rx_bytes INTEGER NOT NULL DEFAULT 0,
-            tx_bytes INTEGER NOT NULL DEFAULT 0,
-            rx_packets INTEGER NOT NULL DEFAULT 0,
-            tx_packets INTEGER NOT NULL DEFAULT 0,
-            PRIMARY KEY (date, ip)
-        )
-        """
-    )
-    conn.execute(
-        """
-        CREATE TABLE IF NOT EXISTS devices (
-            ip TEXT PRIMARY KEY,
-            mac TEXT,
-            hostname TEXT,
-            custom_name TEXT,
-            first_seen TEXT,
-            last_seen TEXT
-        )
-        """
-    )
-    conn.execute(
-        """
-        CREATE TABLE IF NOT EXISTS settings (
-            key TEXT PRIMARY KEY,
-            value TEXT NOT NULL
-        )
-        """
-    )
-    conn.execute(
-        """
-        CREATE TABLE IF NOT EXISTS sessions (
-            token_hash TEXT PRIMARY KEY,
-            username TEXT NOT NULL,
-            created_at INTEGER NOT NULL,
-            expires_at INTEGER NOT NULL
-        )
-        """
-    )
-    now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    conn.execute(
-        """
-        INSERT OR IGNORE INTO devices (ip, hostname, first_seen, last_seen)
-        VALUES (?, 'gateway', ?, ?)
-        """,
-        (GATEWAY_IP, now_str, now_str),
-    )
-    conn.execute(
-        """
-        INSERT OR IGNORE INTO settings (key, value)
-        VALUES ('billing_start_day', ?)
-        """,
-        (str(DEFAULT_BILLING_START_DAY),),
-    )
-    conn.commit()
+    conn.execute("PRAGMA synchronous=FULL;")
     return conn
 
 
@@ -1265,12 +1683,17 @@ class TrafficCollector:
         self._lock = threading.Lock()
         self._prev: dict = {}
         self._stop = threading.Event()
+        self._last_prune = 0.0
+        self._poll_count = 0
 
     def poll(self) -> dict:
         with self._lock:
-            now_dt = datetime.datetime.now()
+            now_epoch = int(time.time())
+            now_dt = datetime.datetime.fromtimestamp(now_epoch)
             today_str = now_dt.strftime("%Y-%m-%d")
             now_str = now_dt.strftime("%Y-%m-%d %H:%M:%S")
+            ts_min = (now_epoch // 60) * 60
+            ts_hour = (now_epoch // 3600) * 3600
             curr = parse_nft_counters()
 
             deltas: dict = {}
@@ -1290,6 +1713,7 @@ class TrafficCollector:
                         rec[3] += dp
 
             neigh = read_neighbors()
+            do_prune = (now_epoch - self._last_prune) >= 3600
 
             conn = open_db()
             try:
@@ -1305,6 +1729,30 @@ class TrafficCollector:
                             tx_packets = tx_packets + excluded.tx_packets
                         """,
                         (today_str, ip, rx_b, tx_b, rx_p, tx_p),
+                    )
+                    conn.execute(
+                        """
+                        INSERT INTO minute_usage (ip, ts, rx_bytes, tx_bytes, rx_packets, tx_packets)
+                        VALUES (?, ?, ?, ?, ?, ?)
+                        ON CONFLICT(ip, ts) DO UPDATE SET
+                            rx_bytes = rx_bytes + excluded.rx_bytes,
+                            tx_bytes = tx_bytes + excluded.tx_bytes,
+                            rx_packets = rx_packets + excluded.rx_packets,
+                            tx_packets = tx_packets + excluded.tx_packets
+                        """,
+                        (ip, ts_min, rx_b, tx_b, rx_p, tx_p),
+                    )
+                    conn.execute(
+                        """
+                        INSERT INTO hourly_usage (ip, ts, rx_bytes, tx_bytes, rx_packets, tx_packets)
+                        VALUES (?, ?, ?, ?, ?, ?)
+                        ON CONFLICT(ip, ts) DO UPDATE SET
+                            rx_bytes = rx_bytes + excluded.rx_bytes,
+                            tx_bytes = tx_bytes + excluded.tx_bytes,
+                            rx_packets = rx_packets + excluded.rx_packets,
+                            tx_packets = tx_packets + excluded.tx_packets
+                        """,
+                        (ip, ts_hour, rx_b, tx_b, rx_p, tx_p),
                     )
                     conn.execute(
                         """
@@ -1325,7 +1773,20 @@ class TrafficCollector:
                         """,
                         (ip, mac, now_str, now_str),
                     )
+                if do_prune:
+                    min_cutoff = now_epoch - MINUTE_RETENTION_DAYS * 86400
+                    hour_cutoff = now_epoch - HOURLY_RETENTION_DAYS * 86400
+                    conn.execute("DELETE FROM minute_usage WHERE ts < ?", (min_cutoff,))
+                    conn.execute("DELETE FROM hourly_usage WHERE ts < ?", (hour_cutoff,))
                 conn.commit()
+                if do_prune:
+                    self._last_prune = now_epoch
+                self._poll_count += 1
+                if self._poll_count % 10 == 0:
+                    try:
+                        conn.execute("PRAGMA wal_checkpoint(PASSIVE);")
+                    except Exception as exc:
+                        log(f"WARNING during WAL passive checkpoint: {exc}")
             finally:
                 conn.close()
 
@@ -1458,6 +1919,314 @@ def query_daily(ip: str, period: str) -> dict:
             }
         )
     return {"ip": ip or None, "period": p, "start_date": start, "end_date": end, "days": days}
+
+
+def query_timeseries(ip: str, granularity: str, period: str) -> dict:
+    g = (granularity or "1d").strip().lower()
+    if g not in VALID_GRANULARITIES:
+        g = "1d"
+    clean_ip = (ip or "").strip()
+    if clean_ip:
+        ipaddress.ip_address(clean_ip)
+
+    billing_day = get_billing_start_day()
+    p, start, end, _ = resolve_period(period, billing_start_day=billing_day)
+    now_epoch = int(time.time())
+    today = datetime.date.today()
+
+    points = []
+    range_label = ""
+    tot_rx = 0
+    tot_tx = 0
+
+    conn = open_db()
+    try:
+        if g in ("1m", "5m", "15m"):
+            step, num_buckets, title = {
+                "1m": (60, 60, "Last 60 minutes"),
+                "5m": (300, 72, "Last 6 hours"),
+                "15m": (900, 96, "Last 24 hours"),
+            }[g]
+            end_ts = (now_epoch // step) * step
+            start_ts = end_ts - (num_buckets - 1) * step
+            query_end = end_ts + step - 1
+            clauses = ["ts >= ? AND ts <= ?"]
+            params: list = [start_ts, query_end]
+            if clean_ip:
+                clauses.insert(0, "ip = ?")
+                params.insert(0, clean_ip)
+            where = "WHERE " + " AND ".join(clauses)
+            rows = conn.execute(
+                f"""
+                SELECT (ts / ?) * ? AS bucket,
+                       SUM(rx_bytes) AS rx_bytes,
+                       SUM(tx_bytes) AS tx_bytes
+                FROM minute_usage
+                {where}
+                GROUP BY bucket
+                """,
+                [step, step] + params,
+            ).fetchall()
+            by_bucket = {int(r["bucket"]): (int(r["rx_bytes"] or 0), int(r["tx_bytes"] or 0)) for r in rows}
+            for i in range(num_buckets):
+                bts = start_ts + i * step
+                dt = datetime.datetime.fromtimestamp(bts)
+                rx, tx = by_bucket.get(bts, (0, 0))
+                tot_rx += rx
+                tot_tx += tx
+                if g == "1m":
+                    label = dt.strftime("%H:%M")
+                    tooltip = dt.strftime("%Y-%m-%d %H:%M")
+                else:
+                    dt_end = datetime.datetime.fromtimestamp(bts + step)
+                    label = dt.strftime("%H:%M") if g == "5m" else dt.strftime("%m-%d %H:%M")
+                    tooltip = f"{dt.strftime('%Y-%m-%d %H:%M')} \u2013 {dt_end.strftime('%H:%M')}"
+                points.append({
+                    "ts": bts,
+                    "label": label,
+                    "tooltip": tooltip,
+                    "rx_bytes": rx,
+                    "tx_bytes": tx,
+                    "total_bytes": rx + tx,
+                })
+            s_dt = datetime.datetime.fromtimestamp(start_ts)
+            e_dt = datetime.datetime.fromtimestamp(end_ts)
+            range_label = f"{title} ({s_dt.strftime('%m-%d %H:%M')} \u2013 {e_dt.strftime('%m-%d %H:%M')})"
+
+        elif g == "1h":
+            step = 3600
+            if p == "today":
+                num_buckets = 24
+                end_ts = (now_epoch // step) * step
+                title = "Last 24 hours"
+            else:
+                num_buckets = 168
+                end_date_obj = datetime.date.fromisoformat(end) if end else today
+                if end_date_obj >= today:
+                    end_ts = (now_epoch // step) * step
+                    title = "Last 7 days (hourly)"
+                else:
+                    end_dt_local = datetime.datetime(end_date_obj.year, end_date_obj.month, end_date_obj.day, 23, 0, 0)
+                    end_ts = (int(end_dt_local.timestamp()) // step) * step
+                    title = f"7 days ending {end_date_obj.isoformat()} (hourly)"
+            start_ts = end_ts - (num_buckets - 1) * step
+            query_end = end_ts + step - 1
+            clauses = ["ts >= ? AND ts <= ?"]
+            params = [start_ts, query_end]
+            if clean_ip:
+                clauses.insert(0, "ip = ?")
+                params.insert(0, clean_ip)
+            where = "WHERE " + " AND ".join(clauses)
+            rows = conn.execute(
+                f"""
+                SELECT (ts / ?) * ? AS bucket,
+                       SUM(rx_bytes) AS rx_bytes,
+                       SUM(tx_bytes) AS tx_bytes
+                FROM hourly_usage
+                {where}
+                GROUP BY bucket
+                """,
+                [step, step] + params,
+            ).fetchall()
+            by_bucket = {int(r["bucket"]): (int(r["rx_bytes"] or 0), int(r["tx_bytes"] or 0)) for r in rows}
+            for i in range(num_buckets):
+                bts = start_ts + i * step
+                dt = datetime.datetime.fromtimestamp(bts)
+                rx, tx = by_bucket.get(bts, (0, 0))
+                tot_rx += rx
+                tot_tx += tx
+                label = dt.strftime("%H:%M") if num_buckets <= 24 else dt.strftime("%m-%d %H:00")
+                tooltip = f"{dt.strftime('%Y-%m-%d %H:00')} \u2013 {(dt + datetime.timedelta(hours=1)).strftime('%H:00')}"
+                points.append({
+                    "ts": bts,
+                    "label": label,
+                    "tooltip": tooltip,
+                    "rx_bytes": rx,
+                    "tx_bytes": tx,
+                    "total_bytes": rx + tx,
+                })
+            s_dt = datetime.datetime.fromtimestamp(start_ts)
+            e_dt = datetime.datetime.fromtimestamp(end_ts)
+            range_label = f"{title} ({s_dt.strftime('%Y-%m-%d %H:00')} \u2013 {e_dt.strftime('%Y-%m-%d %H:00')})"
+
+        elif g == "1d":
+            if start and end:
+                s_date = datetime.date.fromisoformat(start)
+                e_date = min(datetime.date.fromisoformat(end), today)
+                if s_date > e_date:
+                    s_date = e_date
+            else:
+                min_row = conn.execute(
+                    "SELECT MIN(date) AS d FROM daily_usage" + (" WHERE ip = ?" if clean_ip else ""),
+                    ([clean_ip] if clean_ip else []),
+                ).fetchone()
+                s_date = datetime.date.fromisoformat(min_row["d"]) if (min_row and min_row["d"]) else today
+                e_date = today
+                if s_date > e_date:
+                    s_date = e_date
+            clauses = ["date >= ? AND date <= ?"]
+            params = [s_date.isoformat(), e_date.isoformat()]
+            if clean_ip:
+                clauses.insert(0, "ip = ?")
+                params.insert(0, clean_ip)
+            where = "WHERE " + " AND ".join(clauses)
+            rows = conn.execute(
+                f"""
+                SELECT date, SUM(rx_bytes) AS rx_bytes, SUM(tx_bytes) AS tx_bytes
+                FROM daily_usage
+                {where}
+                GROUP BY date
+                """,
+                params,
+            ).fetchall()
+            by_date = {r["date"]: (int(r["rx_bytes"] or 0), int(r["tx_bytes"] or 0)) for r in rows}
+            cur = s_date
+            while cur <= e_date:
+                ds = cur.isoformat()
+                rx, tx = by_date.get(ds, (0, 0))
+                tot_rx += rx
+                tot_tx += tx
+                bts = int(datetime.datetime(cur.year, cur.month, cur.day).timestamp())
+                points.append({
+                    "ts": bts,
+                    "label": cur.strftime("%m-%d"),
+                    "tooltip": ds,
+                    "rx_bytes": rx,
+                    "tx_bytes": tx,
+                    "total_bytes": rx + tx,
+                })
+                cur += datetime.timedelta(days=1)
+            range_label = f"Daily ({s_date.isoformat()} to {e_date.isoformat()})"
+
+        elif g == "1w":
+            today_mon = today - datetime.timedelta(days=today.weekday())
+            if start and end:
+                p_start = datetime.date.fromisoformat(start)
+                p_end = min(datetime.date.fromisoformat(end), today)
+                if p_start > p_end:
+                    p_start = p_end
+                e_mon = p_end - datetime.timedelta(days=p_end.weekday())
+                s_mon = p_start - datetime.timedelta(days=p_start.weekday())
+                min_12w = e_mon - datetime.timedelta(weeks=11)
+                if s_mon > min_12w:
+                    s_mon = min_12w
+            else:
+                min_row = conn.execute(
+                    "SELECT MIN(date) AS d FROM daily_usage" + (" WHERE ip = ?" if clean_ip else ""),
+                    ([clean_ip] if clean_ip else []),
+                ).fetchone()
+                first_d = datetime.date.fromisoformat(min_row["d"]) if (min_row and min_row["d"]) else today_mon
+                s_mon = first_d - datetime.timedelta(days=first_d.weekday())
+                e_mon = today_mon
+                if s_mon > e_mon:
+                    s_mon = e_mon
+            q_end = e_mon + datetime.timedelta(days=6)
+            clauses = ["date >= ? AND date <= ?"]
+            params = [s_mon.isoformat(), q_end.isoformat()]
+            if clean_ip:
+                clauses.insert(0, "ip = ?")
+                params.insert(0, clean_ip)
+            where = "WHERE " + " AND ".join(clauses)
+            rows = conn.execute(
+                f"""
+                SELECT date, SUM(rx_bytes) AS rx_bytes, SUM(tx_bytes) AS tx_bytes
+                FROM daily_usage
+                {where}
+                GROUP BY date
+                """,
+                params,
+            ).fetchall()
+            by_week: dict = {}
+            for r in rows:
+                d_obj = datetime.date.fromisoformat(r["date"])
+                mon = (d_obj - datetime.timedelta(days=d_obj.weekday())).isoformat()
+                prx, ptx = by_week.get(mon, (0, 0))
+                by_week[mon] = (prx + int(r["rx_bytes"] or 0), ptx + int(r["tx_bytes"] or 0))
+            cur = s_mon
+            while cur <= e_mon:
+                ws = cur.isoformat()
+                we = (cur + datetime.timedelta(days=6)).isoformat()
+                rx, tx = by_week.get(ws, (0, 0))
+                tot_rx += rx
+                tot_tx += tx
+                bts = int(datetime.datetime(cur.year, cur.month, cur.day).timestamp())
+                iso_y, iso_w, _ = cur.isocalendar()
+                points.append({
+                    "ts": bts,
+                    "label": cur.strftime("%m-%d"),
+                    "tooltip": f"{iso_y}-W{iso_w:02d} ({ws} to {we})",
+                    "rx_bytes": rx,
+                    "tx_bytes": tx,
+                    "total_bytes": rx + tx,
+                })
+                cur += datetime.timedelta(weeks=1)
+            range_label = f"Weekly ({s_mon.isoformat()} to {q_end.isoformat()})"
+
+        elif g == "1mo":
+            min_row = conn.execute(
+                "SELECT MIN(date) AS d FROM daily_usage" + (" WHERE ip = ?" if clean_ip else ""),
+                ([clean_ip] if clean_ip else []),
+            ).fetchone()
+            if min_row and min_row["d"]:
+                first_d = datetime.date.fromisoformat(min_row["d"])
+                sy, sm = first_d.year, first_d.month
+            else:
+                sy, sm = today.year, today.month
+            ey, em = today.year, today.month
+            if (sy, sm) > (ey, em):
+                sy, sm = ey, em
+            s_month_str = f"{sy:04d}-{sm:02d}"
+            e_month_str = f"{ey:04d}-{em:02d}"
+            clauses = ["substr(date, 1, 7) >= ? AND substr(date, 1, 7) <= ?"]
+            params = [s_month_str, e_month_str]
+            if clean_ip:
+                clauses.insert(0, "ip = ?")
+                params.insert(0, clean_ip)
+            where = "WHERE " + " AND ".join(clauses)
+            rows = conn.execute(
+                f"""
+                SELECT substr(date, 1, 7) AS m,
+                       SUM(rx_bytes) AS rx_bytes,
+                       SUM(tx_bytes) AS tx_bytes
+                FROM daily_usage
+                {where}
+                GROUP BY m
+                """,
+                params,
+            ).fetchall()
+            by_month = {r["m"]: (int(r["rx_bytes"] or 0), int(r["tx_bytes"] or 0)) for r in rows}
+            cy, cm = sy, sm
+            while (cy, cm) <= (ey, em):
+                ms = f"{cy:04d}-{cm:02d}"
+                rx, tx = by_month.get(ms, (0, 0))
+                tot_rx += rx
+                tot_tx += tx
+                bts = int(datetime.datetime(cy, cm, 1).timestamp())
+                points.append({
+                    "ts": bts,
+                    "label": ms,
+                    "tooltip": ms,
+                    "rx_bytes": rx,
+                    "tx_bytes": tx,
+                    "total_bytes": rx + tx,
+                })
+                cy, cm = shift_month(cy, cm, 1)
+            range_label = f"Monthly ({s_month_str} to {e_month_str})"
+    finally:
+        conn.close()
+
+    return {
+        "ip": clean_ip or None,
+        "granularity": g,
+        "period": p,
+        "range_label": range_label,
+        "points": points,
+        "totals": {
+            "rx_bytes": tot_rx,
+            "tx_bytes": tot_tx,
+            "total_bytes": tot_rx + tot_tx,
+        },
+    }
 
 
 def query_months() -> list:
@@ -1595,6 +2364,11 @@ def make_handler(collector: TrafficCollector, rate_limiter: LoginRateLimiter):
                     ip = (qs.get("ip") or [""])[0].strip()
                     period = (qs.get("period") or ["30d"])[0]
                     self._send_json(query_daily(ip, period))
+                elif parsed.path == "/api/timeseries":
+                    ip = (qs.get("ip") or [""])[0].strip()
+                    granularity = (qs.get("granularity") or ["1d"])[0]
+                    period = (qs.get("period") or ["30d"])[0]
+                    self._send_json(query_timeseries(ip, granularity, period))
                 elif parsed.path == "/api/months":
                     self._send_json({"months": query_months()})
                 elif parsed.path == "/api/settings":
@@ -1816,7 +2590,12 @@ def run_daemon() -> int:
         poll_thread.join(timeout=2)
         try:
             collector.poll()
-            log("Final counter flush complete. Leaving nftables table intact for seamless restart.")
+            chk = open_db()
+            try:
+                chk.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+            finally:
+                chk.close()
+            log("Final counter flush & WAL checkpoint complete. Leaving nftables table intact for seamless restart.")
         except Exception as exc:
             log(f"ERROR during final flush: {exc}")
     return 0
