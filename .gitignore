@@ -1,0 +1,18 @@
+# Secrets & local configuration
+.env
+.env.*
+!.env.example
+
+# Persistent runtime data & TLS keys
+data/
+*.db
+*.db-wal
+*.db-shm
+*.crt
+*.key
+*.pem
+
+# Python & OS artifacts
+__pycache__/
+*.pyc
+.DS_Store

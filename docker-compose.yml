@@ -1,0 +1,14 @@
+version: "3.8"
+
+services:
+  lan-monitor:
+    build: .
+    container_name: lan-monitor
+    network_mode: "host"
+    cap_add:
+      - NET_ADMIN
+    restart: unless-stopped
+    env_file:
+      - .env
+    volumes:
+      - ./data:/data
