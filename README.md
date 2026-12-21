@@ -1,6 +1,6 @@
 # lan-monitor
 
-Per-device internet traffic monitor for a LAN. Built because my router couldn't provide per-device traffic stats. It runs in Docker on a Linux host (e.g. a Raspberry Pi) acting as the default gateway for your network, counts non-local IPv4 traffic via `nftables`, stores totals in SQLite, and serves an HTTPS dashboard.
+Per-device internet traffic monitor for a LAN. Built because my router couldn't provide per-device traffic stats. It runs in Docker on a Linux host acting as the default gateway for your network, counts non-local IPv4 traffic via `nftables`, stores totals in SQLite, and serves an HTTPS dashboard.
 
 ![Dashboard](docs/dashboard-preview.svg)
 
@@ -10,18 +10,18 @@ LAN Traffic Report (30d: 2026-11-21 to 2026-12-20)
 ---------------------------------------------------------------------------------
 NAME            IP            MAC                DOWNLOAD     UPLOAD      TOTAL
 ---------------------------------------------------------------------------------
-Gateway (Pi)    192.168.1.4   -                  78.2 GiB   6.40 GiB   84.6 GiB
+Gateway         192.168.1.4   -                  78.2 GiB   6.40 GiB   84.6 GiB
 Workstation     192.168.1.20  02:00:5e:10:00:20  56.4 GiB   9.82 GiB   66.2 GiB
 Living Room TV  192.168.1.31  02:00:5e:10:00:31  31.4 GiB   1.40 GiB   32.8 GiB
 Laptop          192.168.1.42  02:00:5e:10:00:42  12.9 GiB   3.55 GiB   16.5 GiB
-Phone           192.168.1.55  02:00:5e:10:00:55   5.70 GiB  1.23 GiB    6.93 GiB
+Phone           192.168.1.55  02:00:5e:10:00:55   5.70 GiB  1.23 GiB    6.9 GiB
 ---------------------------------------------------------------------------------
 TOTAL                                           184.6 GiB  22.4 GiB   207.0 GiB
 ```
 
 ## Architecture
 
-LAN clients route through the host IP (`GATEWAY_IP`) instead of directly to the router. The container manages an isolated `nftables` table (`table ip lan_monitor`) for masquerade NAT and per-IP byte counters, excluding traffic to the local subnet, loopback, multicast, and broadcast ranges. Docker and Tailscale rules are left untouched.
+LAN clients route through the host IP (`GATEWAY_IP`) instead of directly to the router. The container manages an isolated `nftables` table (`table ip lan_monitor`) for masquerade NAT and per-IP byte counters, excluding traffic to the local subnet, loopback, multicast, and broadcast ranges.
 
 A single Python 3 stdlib process flushes counter deltas to `/data/traffic.db` every `POLL_INTERVAL` seconds in one transaction across `daily_usage`, `hourly_usage`, and `minute_usage`. SQLite runs in WAL mode with `synchronous=FULL` to survive sudden power loss, prunes expired minute/hourly rows once per hour, and runs a truncating checkpoint on clean shutdown. On container stop, `table ip lan_monitor` stays loaded so LAN connectivity does not drop during updates.
 
@@ -69,7 +69,7 @@ Requirements: Linux host with a static IPv4 address on the LAN, `nftables`, Dock
    docker-compose build && docker-compose up -d --no-deps lan-monitor
    ```
 
-4. Test on one device by setting its default gateway to `GATEWAY_IP`. Once it has internet access and appears in the dashboard, change your router's (or Pi-hole's) DHCP default gateway to `GATEWAY_IP`.
+4. Test on one device by setting its default gateway to `GATEWAY_IP`. Once it has internet access and appears in the dashboard, change your router's DHCP default gateway to `GATEWAY_IP`.
 
 ## Usage
 
