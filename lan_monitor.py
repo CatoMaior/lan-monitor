@@ -40,7 +40,16 @@ TRUST_PROXY = os.environ.get("TRUST_PROXY", "1").strip().lower() in ("1", "true"
 DEFAULT_BILLING_START_DAY = max(1, min(31, int(os.environ.get("BILLING_START_DAY", "1"))))
 MINUTE_RETENTION_DAYS = max(1, int(os.environ.get("MINUTE_RETENTION_DAYS", "7")))
 HOURLY_RETENTION_DAYS = max(1, int(os.environ.get("HOURLY_RETENTION_DAYS", "365")))
-VALID_GRANULARITIES = ("1m", "5m", "15m", "1h", "1d", "1w", "1mo")
+VALID_RANGES = ("1h", "6h", "24h", "7d", "30d", "90d", "all")
+LEGACY_GRANULARITY_TO_RANGE = {
+    "1m": "1h",
+    "5m": "6h",
+    "15m": "24h",
+    "1h": "7d",
+    "1d": "30d",
+    "1w": "90d",
+    "1mo": "all",
+}
 
 NFT_TABLE = "lan_monitor"
 SESSION_COOKIE = "lan_monitor_session"
@@ -510,21 +519,25 @@ let billingOffset = 0;
 let billingStartDay = 1;
 let expandedIp = null;
 let expandedLabel = "";
-let expandedGranularity = null;
+let expandedRange = null;
 let chartSeries = { rx: true, tx: true };
 let lastDeviceLabels = {};
-const GRANULARITIES = [
-  { id: "1m", label: "1m" },
-  { id: "5m", label: "5m" },
-  { id: "15m", label: "15m" },
+const PLOT_RANGES = [
   { id: "1h", label: "1h" },
-  { id: "1d", label: "1d" },
-  { id: "1w", label: "1w" },
-  { id: "1mo", label: "1mo" },
+  { id: "6h", label: "6h" },
+  { id: "24h", label: "24h" },
+  { id: "7d", label: "7d" },
+  { id: "30d", label: "30d" },
+  { id: "90d", label: "90d" },
+  { id: "all", label: "All" },
 ];
 
-function effectiveGranularity() {
-  return expandedGranularity || (currentPeriod === "today" ? "15m" : "1d");
+function effectivePlotRange() {
+  if (expandedRange) return expandedRange;
+  if (currentPeriod === "today") return "24h";
+  if (currentPeriod === "7d") return "7d";
+  if (currentPeriod === "all") return "all";
+  return "30d";
 }
 
 function isBillingPeriod() {
@@ -884,9 +897,9 @@ async function appendDailyRow(ip, afterTr) {
   detailTr.appendChild(td);
   afterTr.after(detailTr);
 
-  const gran = effectiveGranularity();
+  const range = effectivePlotRange();
   const res = await apiFetch(
-    `/api/timeseries?ip=${encodeURIComponent(ip)}&granularity=${encodeURIComponent(gran)}&period=${encodeURIComponent(currentPeriod)}`
+    `/api/timeseries?ip=${encodeURIComponent(ip)}&range=${encodeURIComponent(range)}&period=${encodeURIComponent(currentPeriod)}`
   );
   if (expandedIp !== ip || !detailTr.isConnected) return;
   const data = await res.json();
@@ -906,20 +919,20 @@ async function appendDailyRow(ip, afterTr) {
     </div>
   `;
 
-  const granGroup = document.createElement("div");
-  granGroup.className = "gran-group";
-  for (const g of GRANULARITIES) {
+  const rangeGroup = document.createElement("div");
+  rangeGroup.className = "gran-group";
+  for (const r of PLOT_RANGES) {
     const btn = document.createElement("button");
-    btn.className = "gran-btn" + (data.granularity === g.id ? " active" : "");
-    btn.textContent = g.label;
+    btn.className = "gran-btn" + (data.range === r.id ? " active" : "");
+    btn.textContent = r.label;
     btn.addEventListener("click", (e) => {
       e.stopPropagation();
-      expandedGranularity = g.id;
+      expandedRange = r.id;
       appendDailyRow(ip, afterTr);
     });
-    granGroup.appendChild(btn);
+    rangeGroup.appendChild(btn);
   }
-  header.appendChild(granGroup);
+  header.appendChild(rangeGroup);
   panel.appendChild(header);
 
   const legendRow = document.createElement("div");
@@ -1921,32 +1934,38 @@ def query_daily(ip: str, period: str) -> dict:
     return {"ip": ip or None, "period": p, "start_date": start, "end_date": end, "days": days}
 
 
-def query_timeseries(ip: str, granularity: str, period: str) -> dict:
-    g = (granularity or "1d").strip().lower()
-    if g not in VALID_GRANULARITIES:
-        g = "1d"
+def query_timeseries(ip: str, time_range: str, period: str = "30d") -> dict:
+    raw = (time_range or "").strip().lower()
+    if raw in VALID_RANGES:
+        r_key = raw
+    elif raw in LEGACY_GRANULARITY_TO_RANGE:
+        r_key = LEGACY_GRANULARITY_TO_RANGE[raw]
+    else:
+        r_key = "24h"
+
     clean_ip = (ip or "").strip()
     if clean_ip:
         ipaddress.ip_address(clean_ip)
 
     billing_day = get_billing_start_day()
-    p, start, end, _ = resolve_period(period, billing_start_day=billing_day)
+    p, _start, _end, _ = resolve_period(period, billing_start_day=billing_day)
     now_epoch = int(time.time())
     today = datetime.date.today()
 
     points = []
     range_label = ""
+    granularity = "1d"
     tot_rx = 0
     tot_tx = 0
 
     conn = open_db()
     try:
-        if g in ("1m", "5m", "15m"):
-            step, num_buckets, title = {
-                "1m": (60, 60, "Last 60 minutes"),
-                "5m": (300, 72, "Last 6 hours"),
-                "15m": (900, 96, "Last 24 hours"),
-            }[g]
+        if r_key in ("1h", "6h", "24h"):
+            step, num_buckets, title, granularity = {
+                "1h": (60, 60, "Last 1 hour", "1m"),
+                "6h": (300, 72, "Last 6 hours", "5m"),
+                "24h": (900, 96, "Last 24 hours", "15m"),
+            }[r_key]
             end_ts = (now_epoch // step) * step
             start_ts = end_ts - (num_buckets - 1) * step
             query_end = end_ts + step - 1
@@ -1974,12 +1993,12 @@ def query_timeseries(ip: str, granularity: str, period: str) -> dict:
                 rx, tx = by_bucket.get(bts, (0, 0))
                 tot_rx += rx
                 tot_tx += tx
-                if g == "1m":
+                if r_key == "1h":
                     label = dt.strftime("%H:%M")
                     tooltip = dt.strftime("%Y-%m-%d %H:%M")
                 else:
                     dt_end = datetime.datetime.fromtimestamp(bts + step)
-                    label = dt.strftime("%H:%M") if g == "5m" else dt.strftime("%m-%d %H:%M")
+                    label = dt.strftime("%H:%M") if r_key == "6h" else dt.strftime("%m-%d %H:%M")
                     tooltip = f"{dt.strftime('%Y-%m-%d %H:%M')} \u2013 {dt_end.strftime('%H:%M')}"
                 points.append({
                     "ts": bts,
@@ -1991,24 +2010,13 @@ def query_timeseries(ip: str, granularity: str, period: str) -> dict:
                 })
             s_dt = datetime.datetime.fromtimestamp(start_ts)
             e_dt = datetime.datetime.fromtimestamp(end_ts)
-            range_label = f"{title} ({s_dt.strftime('%m-%d %H:%M')} \u2013 {e_dt.strftime('%m-%d %H:%M')})"
+            range_label = f"{title} \u00b7 {granularity} buckets ({s_dt.strftime('%m-%d %H:%M')} \u2013 {e_dt.strftime('%m-%d %H:%M')})"
 
-        elif g == "1h":
+        elif r_key == "7d":
             step = 3600
-            if p == "today":
-                num_buckets = 24
-                end_ts = (now_epoch // step) * step
-                title = "Last 24 hours"
-            else:
-                num_buckets = 168
-                end_date_obj = datetime.date.fromisoformat(end) if end else today
-                if end_date_obj >= today:
-                    end_ts = (now_epoch // step) * step
-                    title = "Last 7 days (hourly)"
-                else:
-                    end_dt_local = datetime.datetime(end_date_obj.year, end_date_obj.month, end_date_obj.day, 23, 0, 0)
-                    end_ts = (int(end_dt_local.timestamp()) // step) * step
-                    title = f"7 days ending {end_date_obj.isoformat()} (hourly)"
+            num_buckets = 168
+            granularity = "1h"
+            end_ts = (now_epoch // step) * step
             start_ts = end_ts - (num_buckets - 1) * step
             query_end = end_ts + step - 1
             clauses = ["ts >= ? AND ts <= ?"]
@@ -2035,7 +2043,7 @@ def query_timeseries(ip: str, granularity: str, period: str) -> dict:
                 rx, tx = by_bucket.get(bts, (0, 0))
                 tot_rx += rx
                 tot_tx += tx
-                label = dt.strftime("%H:%M") if num_buckets <= 24 else dt.strftime("%m-%d %H:00")
+                label = dt.strftime("%m-%d %H:00")
                 tooltip = f"{dt.strftime('%Y-%m-%d %H:00')} \u2013 {(dt + datetime.timedelta(hours=1)).strftime('%H:00')}"
                 points.append({
                     "ts": bts,
@@ -2047,23 +2055,12 @@ def query_timeseries(ip: str, granularity: str, period: str) -> dict:
                 })
             s_dt = datetime.datetime.fromtimestamp(start_ts)
             e_dt = datetime.datetime.fromtimestamp(end_ts)
-            range_label = f"{title} ({s_dt.strftime('%Y-%m-%d %H:00')} \u2013 {e_dt.strftime('%Y-%m-%d %H:00')})"
+            range_label = f"Last 7 days \u00b7 1h buckets ({s_dt.strftime('%Y-%m-%d %H:00')} \u2013 {e_dt.strftime('%Y-%m-%d %H:00')})"
 
-        elif g == "1d":
-            if start and end:
-                s_date = datetime.date.fromisoformat(start)
-                e_date = min(datetime.date.fromisoformat(end), today)
-                if s_date > e_date:
-                    s_date = e_date
-            else:
-                min_row = conn.execute(
-                    "SELECT MIN(date) AS d FROM daily_usage" + (" WHERE ip = ?" if clean_ip else ""),
-                    ([clean_ip] if clean_ip else []),
-                ).fetchone()
-                s_date = datetime.date.fromisoformat(min_row["d"]) if (min_row and min_row["d"]) else today
-                e_date = today
-                if s_date > e_date:
-                    s_date = e_date
+        elif r_key == "30d":
+            granularity = "1d"
+            e_date = today
+            s_date = today - datetime.timedelta(days=29)
             clauses = ["date >= ? AND date <= ?"]
             params = [s_date.isoformat(), e_date.isoformat()]
             if clean_ip:
@@ -2096,30 +2093,13 @@ def query_timeseries(ip: str, granularity: str, period: str) -> dict:
                     "total_bytes": rx + tx,
                 })
                 cur += datetime.timedelta(days=1)
-            range_label = f"Daily ({s_date.isoformat()} to {e_date.isoformat()})"
+            range_label = f"Last 30 days \u00b7 1d buckets ({s_date.isoformat()} to {e_date.isoformat()})"
 
-        elif g == "1w":
+        elif r_key == "90d":
+            granularity = "1w"
             today_mon = today - datetime.timedelta(days=today.weekday())
-            if start and end:
-                p_start = datetime.date.fromisoformat(start)
-                p_end = min(datetime.date.fromisoformat(end), today)
-                if p_start > p_end:
-                    p_start = p_end
-                e_mon = p_end - datetime.timedelta(days=p_end.weekday())
-                s_mon = p_start - datetime.timedelta(days=p_start.weekday())
-                min_12w = e_mon - datetime.timedelta(weeks=11)
-                if s_mon > min_12w:
-                    s_mon = min_12w
-            else:
-                min_row = conn.execute(
-                    "SELECT MIN(date) AS d FROM daily_usage" + (" WHERE ip = ?" if clean_ip else ""),
-                    ([clean_ip] if clean_ip else []),
-                ).fetchone()
-                first_d = datetime.date.fromisoformat(min_row["d"]) if (min_row and min_row["d"]) else today_mon
-                s_mon = first_d - datetime.timedelta(days=first_d.weekday())
-                e_mon = today_mon
-                if s_mon > e_mon:
-                    s_mon = e_mon
+            s_mon = today_mon - datetime.timedelta(weeks=12)
+            e_mon = today_mon
             q_end = e_mon + datetime.timedelta(days=6)
             clauses = ["date >= ? AND date <= ?"]
             params = [s_mon.isoformat(), q_end.isoformat()]
@@ -2160,64 +2140,145 @@ def query_timeseries(ip: str, granularity: str, period: str) -> dict:
                     "total_bytes": rx + tx,
                 })
                 cur += datetime.timedelta(weeks=1)
-            range_label = f"Weekly ({s_mon.isoformat()} to {q_end.isoformat()})"
+            range_label = f"Last 90 days \u00b7 1w buckets ({s_mon.isoformat()} to {q_end.isoformat()})"
 
-        elif g == "1mo":
+        elif r_key == "all":
             min_row = conn.execute(
                 "SELECT MIN(date) AS d FROM daily_usage" + (" WHERE ip = ?" if clean_ip else ""),
                 ([clean_ip] if clean_ip else []),
             ).fetchone()
-            if min_row and min_row["d"]:
-                first_d = datetime.date.fromisoformat(min_row["d"])
-                sy, sm = first_d.year, first_d.month
+            first_d = datetime.date.fromisoformat(min_row["d"]) if (min_row and min_row["d"]) else today
+            if first_d > today:
+                first_d = today
+            span_days = (today - first_d).days + 1
+            if span_days <= 45:
+                granularity = "1d"
+                clauses = ["date >= ? AND date <= ?"]
+                params = [first_d.isoformat(), today.isoformat()]
+                if clean_ip:
+                    clauses.insert(0, "ip = ?")
+                    params.insert(0, clean_ip)
+                where = "WHERE " + " AND ".join(clauses)
+                rows = conn.execute(
+                    f"""
+                    SELECT date, SUM(rx_bytes) AS rx_bytes, SUM(tx_bytes) AS tx_bytes
+                    FROM daily_usage
+                    {where}
+                    GROUP BY date
+                    """,
+                    params,
+                ).fetchall()
+                by_date = {r["date"]: (int(r["rx_bytes"] or 0), int(r["tx_bytes"] or 0)) for r in rows}
+                cur = first_d
+                while cur <= today:
+                    ds = cur.isoformat()
+                    rx, tx = by_date.get(ds, (0, 0))
+                    tot_rx += rx
+                    tot_tx += tx
+                    bts = int(datetime.datetime(cur.year, cur.month, cur.day).timestamp())
+                    points.append({
+                        "ts": bts,
+                        "label": cur.strftime("%m-%d"),
+                        "tooltip": ds,
+                        "rx_bytes": rx,
+                        "tx_bytes": tx,
+                        "total_bytes": rx + tx,
+                    })
+                    cur += datetime.timedelta(days=1)
+                range_label = f"All recorded \u00b7 1d buckets ({first_d.isoformat()} to {today.isoformat()})"
+            elif span_days <= 180:
+                granularity = "1w"
+                s_mon = first_d - datetime.timedelta(days=first_d.weekday())
+                e_mon = today - datetime.timedelta(days=today.weekday())
+                q_end = e_mon + datetime.timedelta(days=6)
+                clauses = ["date >= ? AND date <= ?"]
+                params = [s_mon.isoformat(), q_end.isoformat()]
+                if clean_ip:
+                    clauses.insert(0, "ip = ?")
+                    params.insert(0, clean_ip)
+                where = "WHERE " + " AND ".join(clauses)
+                rows = conn.execute(
+                    f"""
+                    SELECT date, SUM(rx_bytes) AS rx_bytes, SUM(tx_bytes) AS tx_bytes
+                    FROM daily_usage
+                    {where}
+                    GROUP BY date
+                    """,
+                    params,
+                ).fetchall()
+                by_week = {}
+                for r in rows:
+                    d_obj = datetime.date.fromisoformat(r["date"])
+                    mon = (d_obj - datetime.timedelta(days=d_obj.weekday())).isoformat()
+                    prx, ptx = by_week.get(mon, (0, 0))
+                    by_week[mon] = (prx + int(r["rx_bytes"] or 0), ptx + int(r["tx_bytes"] or 0))
+                cur = s_mon
+                while cur <= e_mon:
+                    ws = cur.isoformat()
+                    we = (cur + datetime.timedelta(days=6)).isoformat()
+                    rx, tx = by_week.get(ws, (0, 0))
+                    tot_rx += rx
+                    tot_tx += tx
+                    bts = int(datetime.datetime(cur.year, cur.month, cur.day).timestamp())
+                    iso_y, iso_w, _ = cur.isocalendar()
+                    points.append({
+                        "ts": bts,
+                        "label": cur.strftime("%m-%d"),
+                        "tooltip": f"{iso_y}-W{iso_w:02d} ({ws} to {we})",
+                        "rx_bytes": rx,
+                        "tx_bytes": tx,
+                        "total_bytes": rx + tx,
+                    })
+                    cur += datetime.timedelta(weeks=1)
+                range_label = f"All recorded \u00b7 1w buckets ({s_mon.isoformat()} to {q_end.isoformat()})"
             else:
-                sy, sm = today.year, today.month
-            ey, em = today.year, today.month
-            if (sy, sm) > (ey, em):
-                sy, sm = ey, em
-            s_month_str = f"{sy:04d}-{sm:02d}"
-            e_month_str = f"{ey:04d}-{em:02d}"
-            clauses = ["substr(date, 1, 7) >= ? AND substr(date, 1, 7) <= ?"]
-            params = [s_month_str, e_month_str]
-            if clean_ip:
-                clauses.insert(0, "ip = ?")
-                params.insert(0, clean_ip)
-            where = "WHERE " + " AND ".join(clauses)
-            rows = conn.execute(
-                f"""
-                SELECT substr(date, 1, 7) AS m,
-                       SUM(rx_bytes) AS rx_bytes,
-                       SUM(tx_bytes) AS tx_bytes
-                FROM daily_usage
-                {where}
-                GROUP BY m
-                """,
-                params,
-            ).fetchall()
-            by_month = {r["m"]: (int(r["rx_bytes"] or 0), int(r["tx_bytes"] or 0)) for r in rows}
-            cy, cm = sy, sm
-            while (cy, cm) <= (ey, em):
-                ms = f"{cy:04d}-{cm:02d}"
-                rx, tx = by_month.get(ms, (0, 0))
-                tot_rx += rx
-                tot_tx += tx
-                bts = int(datetime.datetime(cy, cm, 1).timestamp())
-                points.append({
-                    "ts": bts,
-                    "label": ms,
-                    "tooltip": ms,
-                    "rx_bytes": rx,
-                    "tx_bytes": tx,
-                    "total_bytes": rx + tx,
-                })
-                cy, cm = shift_month(cy, cm, 1)
-            range_label = f"Monthly ({s_month_str} to {e_month_str})"
+                granularity = "1mo"
+                sy, sm = first_d.year, first_d.month
+                ey, em = today.year, today.month
+                s_month_str = f"{sy:04d}-{sm:02d}"
+                e_month_str = f"{ey:04d}-{em:02d}"
+                clauses = ["substr(date, 1, 7) >= ? AND substr(date, 1, 7) <= ?"]
+                params = [s_month_str, e_month_str]
+                if clean_ip:
+                    clauses.insert(0, "ip = ?")
+                    params.insert(0, clean_ip)
+                where = "WHERE " + " AND ".join(clauses)
+                rows = conn.execute(
+                    f"""
+                    SELECT substr(date, 1, 7) AS m,
+                           SUM(rx_bytes) AS rx_bytes,
+                           SUM(tx_bytes) AS tx_bytes
+                    FROM daily_usage
+                    {where}
+                    GROUP BY m
+                    """,
+                    params,
+                ).fetchall()
+                by_month = {r["m"]: (int(r["rx_bytes"] or 0), int(r["tx_bytes"] or 0)) for r in rows}
+                cy, cm = sy, sm
+                while (cy, cm) <= (ey, em):
+                    ms = f"{cy:04d}-{cm:02d}"
+                    rx, tx = by_month.get(ms, (0, 0))
+                    tot_rx += rx
+                    tot_tx += tx
+                    bts = int(datetime.datetime(cy, cm, 1).timestamp())
+                    points.append({
+                        "ts": bts,
+                        "label": ms,
+                        "tooltip": ms,
+                        "rx_bytes": rx,
+                        "tx_bytes": tx,
+                        "total_bytes": rx + tx,
+                    })
+                    cy, cm = shift_month(cy, cm, 1)
+                range_label = f"All recorded \u00b7 1mo buckets ({s_month_str} to {e_month_str})"
     finally:
         conn.close()
 
     return {
         "ip": clean_ip or None,
-        "granularity": g,
+        "range": r_key,
+        "granularity": granularity,
         "period": p,
         "range_label": range_label,
         "points": points,
@@ -2366,9 +2427,11 @@ def make_handler(collector: TrafficCollector, rate_limiter: LoginRateLimiter):
                     self._send_json(query_daily(ip, period))
                 elif parsed.path == "/api/timeseries":
                     ip = (qs.get("ip") or [""])[0].strip()
-                    granularity = (qs.get("granularity") or ["1d"])[0]
+                    time_range = (qs.get("range") or [""])[0]
+                    if not time_range:
+                        time_range = (qs.get("granularity") or ["24h"])[0]
                     period = (qs.get("period") or ["30d"])[0]
-                    self._send_json(query_timeseries(ip, granularity, period))
+                    self._send_json(query_timeseries(ip, time_range, period))
                 elif parsed.path == "/api/months":
                     self._send_json({"months": query_months()})
                 elif parsed.path == "/api/settings":
