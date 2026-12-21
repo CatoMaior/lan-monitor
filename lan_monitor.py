@@ -125,9 +125,9 @@ LOGIN_HTML = r"""<!DOCTYPE html>
   label { display: block; font-size: 0.85rem; color: var(--muted); margin-bottom: 6px; }
   input {
     width: 100%;
-    padding: 9px 11px;
+    padding: 10px 12px;
     margin-bottom: 14px;
-    font-size: 0.95rem;
+    font-size: 16px;
     border: 1px solid var(--border);
     border-radius: 6px;
     background: var(--input-bg);
@@ -136,12 +136,13 @@ LOGIN_HTML = r"""<!DOCTYPE html>
   input:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
   button {
     width: 100%;
+    min-height: 44px;
     padding: 10px 14px;
     border: none;
     border-radius: 6px;
     background: var(--accent);
     color: #fff;
-    font-size: 0.95rem;
+    font-size: 1rem;
     font-weight: 600;
     cursor: pointer;
     margin-top: 4px;
@@ -418,9 +419,197 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
   }
   .detail-breakdown summary { cursor: pointer; font-size: 0.82rem; color: var(--muted); user-select: none; }
   .detail-breakdown[open] summary { margin-bottom: 6px; color: var(--text); }
+  .header-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-shrink: 0;
+  }
+  .period-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 14px;
+  }
+  .row-chevron {
+    margin-left: auto;
+    color: var(--muted);
+    font-size: 1.05rem;
+    line-height: 1;
+    transition: transform 0.15s ease;
+    display: none;
+  }
+  tr.device-row.expanded .row-chevron { transform: rotate(90deg); color: var(--accent); }
+  .detail-breakdown-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; }
   .status { font-size: 0.82rem; color: var(--muted); margin-top: 10px; display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
   .empty { text-align: center; padding: 28px; color: var(--muted); }
   .saved-msg { color: var(--rx); font-size: 0.82rem; }
+  @media (max-width: 720px) {
+    body { padding: 12px; }
+    header { align-items: flex-start; gap: 8px; margin-bottom: 10px; }
+    h1 { font-size: 1.2rem; }
+    .subtitle { font-size: 0.8rem; }
+    .header-actions button { padding: 7px 10px; font-size: 0.82rem; min-height: 36px; }
+    .period-bar {
+      flex-wrap: nowrap;
+      overflow-x: auto;
+      -webkit-overflow-scrolling: touch;
+      scrollbar-width: none;
+      padding-bottom: 4px;
+      margin: 0 -12px 12px;
+      padding-left: 12px;
+      padding-right: 12px;
+    }
+    .period-bar::-webkit-scrollbar { display: none; }
+    .period-bar button, .period-bar select {
+      flex: 0 0 auto;
+      white-space: nowrap;
+      min-height: 36px;
+      padding: 6px 12px;
+      font-size: 0.84rem;
+    }
+    .billing-bar { padding: 10px 12px; gap: 8px; }
+    .billing-group { width: 100%; justify-content: space-between; }
+    .billing-bar input[type="number"] { font-size: 16px; min-height: 36px; }
+    .summary {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 8px;
+      margin-bottom: 12px;
+    }
+    .stat { padding: 10px 12px; }
+    .stat-label { font-size: 0.7rem; }
+    .stat-value { font-size: 1.08rem; }
+    .card {
+      background: transparent;
+      border: none;
+      border-radius: 0;
+      overflow: visible;
+    }
+    table, tbody, tfoot { display: block; width: 100%; }
+    thead { display: none; }
+    tbody tr.device-row {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 6px 8px;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px;
+      margin-bottom: 8px;
+    }
+    tbody tr.device-row:nth-child(even) { background: var(--card); }
+    tbody tr.device-row.expanded {
+      border-bottom-left-radius: 0;
+      border-bottom-right-radius: 0;
+      border-bottom-color: transparent;
+      margin-bottom: 0;
+      background: var(--hover);
+    }
+    tbody tr.device-row td {
+      display: block;
+      padding: 0;
+      border: none;
+      text-align: left;
+    }
+    tbody tr.device-row td.col-name {
+      grid-column: 1 / -1;
+      margin-bottom: 0;
+    }
+    tbody tr.device-row td.col-name .name-cell {
+      width: 100%;
+      font-weight: 600;
+      font-size: 0.96rem;
+    }
+    .row-chevron { display: inline-block; }
+    .edit-btn { min-width: 30px; min-height: 30px; padding: 2px 6px; font-size: 0.9rem; }
+    tbody tr.device-row td.col-ip {
+      grid-column: 1 / 2;
+      font-size: 0.78rem;
+      color: var(--muted);
+    }
+    tbody tr.device-row td.col-mac {
+      grid-column: 2 / -1;
+      font-size: 0.75rem;
+      text-align: right;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    tbody tr.device-row td.col-rx,
+    tbody tr.device-row td.col-tx,
+    tbody tr.device-row td.col-total {
+      padding-top: 6px;
+      border-top: 1px solid var(--border);
+      text-align: left;
+      font-size: 0.88rem;
+      font-weight: 600;
+    }
+    tbody tr.device-row td.col-rx::before,
+    tbody tr.device-row td.col-tx::before,
+    tbody tr.device-row td.col-total::before {
+      content: attr(data-label);
+      display: block;
+      font-size: 0.68rem;
+      font-weight: 500;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--muted);
+      margin-bottom: 2px;
+    }
+    tbody tr.device-row td.col-total .bar-wrap {
+      display: block;
+      width: 100%;
+      margin: 6px 0 0;
+      height: 5px;
+    }
+    tbody tr.device-row td.col-seen {
+      grid-column: 1 / -1;
+      font-size: 0.72rem;
+      color: var(--muted);
+      margin-top: 2px;
+    }
+    tbody tr.device-row td.col-seen::before { content: "Last seen: "; }
+    tbody tr.detail-row {
+      display: block;
+      border: 1px solid var(--border);
+      border-top: none;
+      border-radius: 0 0 10px 10px;
+      margin-bottom: 8px;
+    }
+    tbody tr.detail-row td { display: block; padding: 12px; border: none; }
+    tfoot tr {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 4px 8px;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 12px;
+    }
+    tfoot td { display: block; padding: 0; border: none; background: transparent; text-align: left; }
+    tfoot td.foot-label { grid-column: 1 / -1; font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); }
+    tfoot td.num { text-align: left; font-size: 0.9rem; }
+    tfoot td.foot-empty { display: none; }
+    .gran-group { width: 100%; overflow-x: auto; flex-wrap: nowrap; -webkit-overflow-scrolling: touch; padding-bottom: 2px; }
+    .gran-btn { flex: 0 0 auto; min-height: 34px; padding: 5px 10px; font-size: 0.82rem; }
+    .chart-box { padding: 8px 6px 4px; }
+    .chart-svg { height: 190px; }
+    .chart-tooltip {
+      left: 8px !important;
+      right: 8px;
+      top: 6px !important;
+      white-space: normal;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 4px 10px;
+      font-size: 0.74rem;
+    }
+    .chart-tooltip .tip-title { width: 100%; margin-bottom: 0 !important; }
+    .chart-tooltip .tip-total { border-top: none !important; margin-top: 0 !important; padding-top: 0 !important; }
+    .status { font-size: 0.76rem; flex-direction: column; gap: 4px; }
+  }
 </style>
 </head>
 <body>
@@ -430,20 +619,23 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
       <h1>LAN Traffic Monitor</h1>
       <div class="subtitle" id="rangeLabel">Loading...</div>
     </div>
-    <div class="controls">
-      <button data-period="today">Today</button>
-      <button data-period="7d">7 Days</button>
-      <button data-period="30d" class="active">30 Days</button>
-      <button data-period="month">This Month</button>
-      <button data-period="billing">Billing Month</button>
-      <button data-period="all">All Time</button>
-      <select id="monthSelect" title="Select specific calendar month">
-        <option value="">Month...</option>
-      </select>
+    <div class="header-actions">
       <button id="refreshBtn">Refresh Now</button>
       <button id="logoutBtn">Logout</button>
     </div>
   </header>
+
+  <nav class="period-bar" aria-label="Time period">
+    <button data-period="today">Today</button>
+    <button data-period="7d">7 Days</button>
+    <button data-period="30d" class="active">30 Days</button>
+    <button data-period="month">This Month</button>
+    <button data-period="billing">Billing Month</button>
+    <button data-period="all">All Time</button>
+    <select id="monthSelect" title="Select specific calendar month">
+      <option value="">Month...</option>
+    </select>
+  </nav>
 
   <div class="billing-bar" id="billingBar">
     <div class="billing-group">
@@ -497,11 +689,11 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
       </tbody>
       <tfoot>
         <tr>
-          <td colspan="3">Total</td>
+          <td colspan="3" class="foot-label">Total</td>
           <td class="num rx" id="footRx">-</td>
           <td class="num tx" id="footTx">-</td>
           <td class="num" id="footTotal">-</td>
-          <td></td>
+          <td class="foot-empty"></td>
         </tr>
       </tfoot>
     </table>
@@ -655,20 +847,21 @@ async function loadUsage() {
     lastDeviceLabels[d.ip] = label;
     const pct = Math.max(1, Math.round((d.total_bytes / maxTotal) * 100));
     const tr = document.createElement("tr");
-    tr.className = "device-row";
+    tr.className = "device-row" + (expandedIp === d.ip ? " expanded" : "");
     tr.innerHTML = `
-      <td>
+      <td class="col-name">
         <div class="name-cell">
           <span>${esc(label)}</span>
           <button class="edit-btn" title="Rename device" data-ip="${esc(d.ip)}" data-name="${esc(d.custom_name || "")}">&#9998;</button>
+          <span class="row-chevron" aria-hidden="true">&#8250;</span>
         </div>
       </td>
-      <td class="mono">${esc(d.ip)}</td>
-      <td class="mono muted">${esc(d.mac || "-")}</td>
-      <td class="num rx">${fmtBytes(d.rx_bytes)}</td>
-      <td class="num tx">${fmtBytes(d.tx_bytes)}</td>
-      <td class="num">${fmtBytes(d.total_bytes)}<span class="bar-wrap"><span class="bar-fill" style="width:${pct}%"></span></span></td>
-      <td class="muted">${esc(d.last_seen || "-")}</td>
+      <td class="mono col-ip">${esc(d.ip)}</td>
+      <td class="mono muted col-mac">${esc(d.mac || "-")}</td>
+      <td class="num rx col-rx" data-label="Download">${fmtBytes(d.rx_bytes)}</td>
+      <td class="num tx col-tx" data-label="Upload">${fmtBytes(d.tx_bytes)}</td>
+      <td class="num col-total" data-label="Total">${fmtBytes(d.total_bytes)}<span class="bar-wrap"><span class="bar-fill" style="width:${pct}%"></span></span></td>
+      <td class="muted col-seen">${esc(d.last_seen || "-")}</td>
     `;
     tr.addEventListener("click", (e) => {
       if (e.target.closest(".edit-btn")) return;
@@ -854,20 +1047,22 @@ function renderTimeseriesChart(container, data) {
     const pt = points[idx];
     const shownTotal = (chartSeries.rx ? pt.rx_bytes : 0) + (chartSeries.tx ? pt.tx_bytes : 0);
     tooltip.innerHTML = `
-      <div style="font-weight:600;margin-bottom:3px;" class="mono">${esc(pt.tooltip || pt.label)}</div>
-      <div><span class="rx">Download:</span> ${fmtBytes(pt.rx_bytes)}</div>
-      <div><span class="tx">Upload:</span> ${fmtBytes(pt.tx_bytes)}</div>
-      <div style="border-top:1px solid var(--border);margin-top:3px;padding-top:3px;font-weight:600;">Total: ${fmtBytes(shownTotal)}</div>
+      <div class="tip-title mono" style="font-weight:600;margin-bottom:3px;">${esc(pt.tooltip || pt.label)}</div>
+      <div><span class="rx">Down:</span> ${fmtBytes(pt.rx_bytes)}</div>
+      <div><span class="tx">Up:</span> ${fmtBytes(pt.tx_bytes)}</div>
+      <div class="tip-total" style="border-top:1px solid var(--border);margin-top:3px;padding-top:3px;font-weight:600;">Total: ${fmtBytes(shownTotal)}</div>
     `;
-    tooltip.style.display = "block";
-    const boxRect = container.getBoundingClientRect();
-    let left = clientX - boxRect.left + 12;
-    const tipW = tooltip.offsetWidth || 160;
-    if (left + tipW > boxRect.width - 8) {
-      left = clientX - boxRect.left - tipW - 12;
+    tooltip.style.display = window.innerWidth <= 720 ? "flex" : "block";
+    if (window.innerWidth > 720) {
+      const boxRect = container.getBoundingClientRect();
+      let left = clientX - boxRect.left + 12;
+      const tipW = tooltip.offsetWidth || 160;
+      if (left + tipW > boxRect.width - 8) {
+        left = clientX - boxRect.left - tipW - 12;
+      }
+      tooltip.style.left = Math.max(8, left) + "px";
+      tooltip.style.top = "12px";
     }
-    tooltip.style.left = Math.max(8, left) + "px";
-    tooltip.style.top = "12px";
   }
 
   function hideTip() {
@@ -980,6 +1175,7 @@ async function appendDailyRow(ip, afterTr) {
     }
     tbl += "</tbody></table>";
     const wrap = document.createElement("div");
+    wrap.className = "detail-breakdown-wrap";
     wrap.innerHTML = tbl;
     details.appendChild(wrap);
     panel.appendChild(details);
@@ -987,6 +1183,7 @@ async function appendDailyRow(ip, afterTr) {
 
   td.innerHTML = "";
   td.appendChild(panel);
+  lastChartState = { box: chartBox, data };
   renderTimeseriesChart(chartBox, data);
 
   rxBtn.addEventListener("click", (e) => {
@@ -1003,15 +1200,30 @@ async function appendDailyRow(ip, afterTr) {
   });
 }
 
+let lastChartState = null;
+let resizeTimer = null;
+window.addEventListener("resize", () => {
+  if (!lastChartState || !lastChartState.box.isConnected) return;
+  clearTimeout(resizeTimer);
+  resizeTimer = setTimeout(() => {
+    if (lastChartState && lastChartState.box.isConnected) {
+      renderTimeseriesChart(lastChartState.box, lastChartState.data);
+    }
+  }, 150);
+});
+
 async function toggleDaily(ip, tr) {
+  document.querySelectorAll("tr.device-row.expanded").forEach(el => el.classList.remove("expanded"));
   if (expandedIp === ip) {
     expandedIp = null;
+    lastChartState = null;
     const existing = document.querySelector("tr.detail-row");
     if (existing) existing.remove();
     return;
   }
   expandedIp = ip;
   expandedLabel = lastDeviceLabels[ip] || ip;
+  tr.classList.add("expanded");
   await appendDailyRow(ip, tr);
 }
 
