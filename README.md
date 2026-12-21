@@ -1,6 +1,6 @@
 # lan-monitor
 
-Per-device internet traffic monitor for a LAN. It runs in Docker on a Linux host (e.g. a Raspberry Pi) acting as the default gateway for your network, counts non-local IPv4 traffic via `nftables`, stores totals in SQLite, and serves an HTTPS dashboard.
+Per-device internet traffic monitor for a LAN. Built because my router couldn't provide per-device traffic stats. It runs in Docker on a Linux host (e.g. a Raspberry Pi) acting as the default gateway for your network, counts non-local IPv4 traffic via `nftables`, stores totals in SQLite, and serves an HTTPS dashboard.
 
 ![Dashboard](docs/dashboard-preview.svg)
 
