@@ -1,16 +1,16 @@
 # lan-monitor
 
-Self-contained whole-LAN per-device internet traffic gateway and accounting dashboard running in Docker.
+Counts internet download and upload traffic per device on your home LAN, using a single Linux box (like a Raspberry Pi) as the gateway. Runs in Docker with an HTTPS-only web dashboard and SQLite storage.
 
-It uses an isolated `nftables` table (`table ip lan_monitor`) to handle NAT (`masquerade`) and count upload/download bytes for every device on your LAN (excluding local LAN traffic), persists daily/hourly/minute counters to SQLite hardened against sudden power loss, and serves an **HTTPS-only, login-protected** web dashboard with interactive per-device time-series plots and configurable **billing-month** filtering.
+Only internet traffic is counted. Anything staying inside your LAN subnet, loopback, multicast, or broadcast is ignored.
 
-## What You See (Preview)
+## What it looks like
 
-![LAN Traffic Monitor Dashboard Preview](docs/dashboard-preview.svg)
+![LAN Traffic Monitor dashboard preview](docs/dashboard-preview.svg)
 
-*(Anonymized mockup using sample devices and addresses. Clicking any device row expands an interactive inline SVG stacked bar chart with granularity pills, Download/Upload toggles, hover/touch tooltips, zero-filled outage gaps, and a collapsible breakdown table.)*
+(Mockup with made-up devices and addresses. Click a device row to expand a plot of its traffic over the last `1h`, `6h`, `24h`, `7d`, `30d`, `90d`, or `All` recorded history.)
 
-Terminal CLI output (`docker exec lan-monitor lan-report 30d`):
+There is also a small terminal report if you just want numbers over SSH (`docker exec lan-monitor lan-report 30d`):
 
 ```text
 LAN Traffic Report (30d: 2026-11-21 to 2026-12-20)
@@ -26,132 +26,96 @@ Phone           192.168.1.55  02:00:5e:10:00:55   5.70 GiB  1.23 GiB    6.93 GiB
 TOTAL                                           184.6 GiB  22.4 GiB   207.0 GiB
 ```
 
-## Features
-
-- **Per-device internet accounting** for the whole LAN plus the gateway host (and its Docker containers).
-- **Interactive time-series plots:** click any device row to inspect a stacked **Download (RX)** / **Upload (TX)** bar chart across 7 granularities:
-  - `1m` (last 60 minutes)
-  - `5m` (last 6 hours)
-  - `15m` (last 24 hours)
-  - `1h` (last 24 hours for `Today`, 7 days otherwise)
-  - `1d` (daily across the selected period)
-  - `1w` (ISO weekly)
-  - `1mo` (monthly)
-- **Zero-filled continuous time axis:** downtime (e.g. from power outages) appears cleanly as 0-byte gaps rather than collapsing adjacent timestamps together.
-- **Legend toggles, tooltips & breakdown table:** toggle Download/Upload series visibility, hover/touch any bar for exact bucket values, and expand the collapsible table of active (non-zero) buckets.
-- **Linear relative-usage bars** in the **Total** column comparing every device against the top consumer in the active period.
-- **No double-counting & no LAN pollution:** counts forwarded client traffic (`LAN_IFACE -> LAN_IFACE`) once and ignores local subnet, loopback, multicast, and broadcast traffic.
-- **Power-outage-hardened SQLite storage:**
-  - `PRAGMA journal_mode=WAL`, `PRAGMA synchronous=FULL`, `PRAGMA wal_autocheckpoint=100`, and a startup `PRAGMA quick_check`.
-  - Schema initialization runs once at startup (reducing SD card write amplification on read-only dashboard requests).
-  - Atomic single-transaction flushes across `daily_usage`, `minute_usage`, `hourly_usage`, and `devices`.
-  - Hourly retention pruning for `minute_usage` / `hourly_usage`, passive WAL checkpoint every 10 polls, and truncating WAL checkpoint on graceful shutdown.
-  - Leaves `table ip lan_monitor` intact during container restarts so LAN internet access is not dropped.
-- **Billing-month filtering:** set any cycle start day (`1–31`, saved in SQLite) and browse current or past billing cycles (`billing`, `billing:-1`, etc.), plus `Today`, `7 Days`, `30 Days`, `This Month`, calendar month (`YYYY-MM`), and `All Time`.
-- **HTTPS-only:** auto-generates a 10-year self-signed TLS certificate (with SANs) on first boot if none is mounted, enforces TLS 1.2+, and never serves plain HTTP.
-- **Authentication & security:** PBKDF2-SHA256 password hashing (600,000 iterations), HttpOnly/Secure/SameSite=Lax session cookies stored hashed in SQLite, login rate limiting, CSRF header enforcement on state-changing `POST` endpoints, security headers (`HSTS`, `CSP`, `X-Frame-Options`, `X-Content-Type-Options`), and fail-closed startup when credentials are missing.
-- **Zero external dependencies:** Python 3 stdlib only; no CDN assets in the web UI.
-- **CLI tools included:** `lan-report`, `lan-passwd`, `healthcheck`, `revoke-sessions`, and `cleanup`.
-
-## How It Works
+## How it works
 
 ```text
-LAN device (gw = GATEWAY_IP) ──► [eth0] Linux host (lan-monitor) ──► [eth0] Router (192.168.1.1) ──► Internet
-                                   │
-                                   ├─ net.ipv4.ip_forward = 1
-                                   ├─ send_redirects = 0  (prevents ICMP redirect bypass)
-                                   ├─ nftables table ip lan_monitor
-                                   │    ├─ forward_acct: client_tx / client_rx (LAN↔WAN)
-                                   │    ├─ input/output_acct: gateway host traffic
-                                   │    └─ postrouting_nat: masquerade LAN → WAN
-                                   ├─ SQLite (/data/traffic.db, WAL + synchronous=FULL)
-                                   │    ├─ daily_usage
-                                   │    ├─ hourly_usage (default 365d retention)
-                                   │    └─ minute_usage (default 7d retention)
-                                   └─ HTTPS Dashboard + API (:8443)
+LAN device (gw = GATEWAY_IP) --> [eth0] Linux host (lan-monitor) --> [eth0] Router (192.168.1.1) --> Internet
 ```
 
-- Docker's and Tailscale's firewall rules are never modified; `lan-monitor` manages only `table ip lan_monitor`.
-- On `SIGTERM`/`SIGINT`, counters are flushed and the WAL is truncated cleanly while `table ip lan_monitor` stays loaded so container updates/restarts do not drop LAN connectivity.
+The container creates its own `nftables` table (`table ip lan_monitor`) to masquerade forwarded traffic and count bytes per source/destination IP. It doesn't touch Docker's or Tailscale's firewall rules.
 
-## How to Use It Properly
+Every `POLL_INTERVAL` seconds (default 60), it writes the deltas into `/data/traffic.db` across three tables (`daily_usage`, `hourly_usage`, `minute_usage`) inside a single SQLite transaction. SQLite runs in WAL mode with `synchronous=FULL` so a sudden power cut won't corrupt committed polls, and old minute/hourly rows get pruned automatically once per hour. When the container stops cleanly, it flushes counters and truncates the WAL, but leaves `table ip lan_monitor` loaded so your LAN keeps working during restarts.
 
-### 1. Give the gateway host a static IP pointing to your real router
+The web UI is plain Python stdlib HTML/JS/SVG over TLS 1.2+. No external CDNs, no npm build step. It works on desktop and collapses into stacked cards on a phone.
 
-The Linux host running `lan-monitor` (e.g. a Raspberry Pi) must have a **static IPv4 address** on your LAN (`GATEWAY_IP`, e.g. `192.168.1.4`), with its **own** default gateway set to your real ISP router (e.g. `192.168.1.1`). It must **never** use itself as its default gateway.
+## Setup
 
-### 2. Enable IPv4 forwarding and disable ICMP redirects
+You need a Linux host with a static IPv4 address on the LAN, `nftables` in the kernel, Docker, and Docker Compose. The host's own default gateway must stay pointed at your real router (never at itself).
 
-If `send_redirects` is left enabled, the host tells LAN clients to talk directly to the router, bypassing accounting.
+### 1. Enable IPv4 forwarding and disable ICMP redirects
+
+If `send_redirects` stays on, the kernel tells LAN devices to talk straight to your router and they bypass the counters.
 
 ```bash
 sudo cp sysctl/99-lan-monitor.conf /etc/sysctl.d/99-lan-monitor.conf
-# Edit the file to add interface-specific lines if needed (e.g. eth0, wlan0)
+# Add interface-specific lines if needed (e.g. eth0, wlan0)
 sudo sysctl --system
 ```
 
-Verify both values:
+Check that the kernel picked them up:
 
 ```bash
-cat /proc/sys/net/ipv4/ip_forward                 # must be 1
-cat /proc/sys/net/ipv4/conf/all/send_redirects    # must be 0
-cat /proc/sys/net/ipv4/conf/eth0/send_redirects   # must be 0 (match LAN_IFACE)
+cat /proc/sys/net/ipv4/ip_forward               # 1
+cat /proc/sys/net/ipv4/conf/all/send_redirects  # 0
+cat /proc/sys/net/ipv4/conf/eth0/send_redirects # 0 (match LAN_IFACE)
 ```
 
-### 3. Configure `.env` and set your password
+### 2. Configure `.env` and set a password
 
 ```bash
 cp .env.example .env
 chmod 600 .env
 ./set-password.sh
-# Optionally change the username too:
+# or pick a different username too:
 ./set-password.sh --user myuser
 ```
 
-Edit `.env` to match your network (`TZ`, `LAN_IFACE`, `LAN_SUBNET`, `GATEWAY_IP`, optional `TLS_EXTRA_SANS`, and retention settings `MINUTE_RETENTION_DAYS` / `HOURLY_RETENTION_DAYS`).
+Edit `.env` for your network (`TZ`, `LAN_IFACE`, `LAN_SUBNET`, `GATEWAY_IP`, optional `TLS_EXTRA_SANS`, retention days). Don't wrap values in quotes if you're using `docker-compose` v1.
 
-> **Note:** Do **not** wrap values in quotes in `.env` if you use `docker-compose` v1.
+The container refuses to start unless `AUTH_PASSWORD_HASH` or `AUTH_PASSWORD` is set.
 
-### 4. Build and start the container
+### 3. Build and start
 
 ```bash
 docker-compose up -d --build
-# (or with Compose v2: docker compose up -d --build)
+# or with Compose v2:
+docker compose up -d --build
 ```
 
-Check health:
+Check that it came up healthy:
 
 ```bash
 docker ps --filter name=lan-monitor
 docker exec lan-monitor python3 /app/lan_monitor.py healthcheck
 ```
 
-When upgrading later, rebuild while the existing container stays running and recreate only the service (do **not** run `docker-compose down` or `cleanup` unless rolling back):
+When updating later, rebuild while the old container keeps running and recreate only the service (skip `docker-compose down` so `nftables` stays intact):
 
 ```bash
 docker-compose build && docker-compose up -d --no-deps lan-monitor
 ```
 
-### 5. Route LAN devices through `GATEWAY_IP`
+### 4. Send LAN traffic through it
 
-1. **Test on one device first:** give a single device a static IP, matching subnet mask (e.g. `255.255.255.0`), and set its **default gateway** to `GATEWAY_IP`. Confirm internet access works and the device appears in the dashboard.
-2. **Switch the whole LAN:** in your router's (or Pi-hole's) DHCP settings, set the **Default Gateway** to `GATEWAY_IP`. Devices begin reporting through `lan-monitor` as they reconnect or renew their DHCP leases.
+Test one device first by setting a static IP on it with its default gateway pointing at `GATEWAY_IP`. Once internet works and it shows up in the dashboard, change your router's (or Pi-hole's) DHCP Default Gateway to `GATEWAY_IP`. Devices switch over as their leases renew.
 
-### 6. Use the dashboard
+## Using it
 
-Open `https://<GATEWAY_IP>:8443` (accept the self-signed certificate warning, or expose it behind a reverse proxy) and sign in.
+Open `https://<GATEWAY_IP>:8443` and log in. If you haven't mounted your own cert, it generates a 10-year self-signed certificate on first boot (your browser will warn once).
 
-- **Period filters:** switch between `Today`, `7 Days`, `30 Days`, `This Month`, `Billing Month`, `All Time`, or a specific calendar month (`YYYY-MM`).
-- **Billing cycle:** click `Billing Month` to set your cycle start day (`1–31`) and step through current/previous billing cycles.
-- **Rename devices:** click the pencil icon (`✎`) next to a device name to assign a friendly label.
-- **Time-series plots:** click any device row to expand its chart, switch granularity (`1m`, `5m`, `15m`, `1h`, `1d`, `1w`, `1mo`), toggle **Download** / **Upload**, hover/touch bars for exact values, and expand the breakdown table if needed.
-- **Refresh Now:** forces an immediate counter flush from `nftables` to SQLite and reloads the view. (The dashboard also auto-refreshes every 60 seconds.)
+- Top bar switches between `Today`, `7 Days`, `30 Days`, `This Month`, `Billing Month`, `All Time`, or a specific month (`YYYY-MM`).
+- `Billing Month` lets you set whatever day your ISP resets your quota (`1` to `31`) and step back through previous cycles.
+- Click the pencil icon next to a device to give it a custom name.
+- Click a device row to open its usage plot. The buttons pick the **time duration** (`1h`, `6h`, `24h`, `7d`, `30d`, `90d`, `All`), and the bucket size adjusts automatically (`1m`, `5m`, `15m`, `1h`, `1d`, `1w`, or `1mo`). Empty buckets stay at zero so downtime shows up as gaps instead of vanishing.
+- You can toggle Download/Upload in the legend, hover or tap bars for exact numbers, and open the collapsible table underneath if you want raw rows.
+- The bars in the `Total` column are linear relative to the highest consumer in the selected period.
+- `Refresh Now` flushes `nftables` counters immediately instead of waiting for the next poll. The page also refreshes every 60 seconds.
 
-> Fine-grained (`1m`, `5m`, `15m`, `1h`) data begins accumulating from the first poll after startup (`POLL_INTERVAL`, default 60s). Daily (`1d`, `1w`, `1mo`) history builds immediately from every poll.
+Fine-grained history (`1h`, `6h`, `24h`, `7d`) starts filling from the first poll after this version starts running.
 
-## Reverse Proxy Example (Nginx)
+## Behind a reverse proxy
 
-To expose the dashboard at a friendly LAN hostname (e.g. `https://traffic.lan`):
+If you want a nicer hostname like `https://traffic.lan`:
 
 ```nginx
 server {
@@ -174,84 +138,71 @@ server {
 }
 ```
 
-Keep `TRUST_PROXY=1` in `.env` so login rate limiting tracks the real client IP via `X-Real-IP`.
+Leave `TRUST_PROXY=1` in `.env` so login rate limiting sees `X-Real-IP` instead of the proxy address.
 
-## Configuration Reference
+## Configuration
 
-| Variable | Default | Description |
+| Variable | Default | Notes |
 | --- | --- | --- |
-| `TZ` | `UTC` | Timezone for daily/monthly rollover and timestamps |
-| `LAN_IFACE` | `eth0` | Host interface connected to the LAN |
-| `LAN_SUBNET` | `192.168.1.0/24` | CIDR subnet to NAT and meter |
-| `GATEWAY_IP` | `192.168.1.4` | Static IPv4 address of the host on `LAN_IFACE` |
-| `POLL_INTERVAL` | `60` | Seconds between counter flushes to SQLite (min `5`) |
-| `MINUTE_RETENTION_DAYS` | `7` | Retention window (days) for `minute_usage` rows |
-| `HOURLY_RETENTION_DAYS` | `365` | Retention window (days) for `hourly_usage` rows |
-| `BILLING_START_DAY` | `1` | Initial billing cycle start day (`1–31`); editable in UI |
-| `WEB_HOST` | `0.0.0.0` | Bind address for HTTPS server |
-| `WEB_PORT` | `8443` | Listen port for HTTPS server |
-| `DB_PATH` | `/data/traffic.db` | SQLite database file path inside container |
-| `TLS_CERT_FILE` | `/data/certs/server.crt` | TLS certificate path (auto-generated if missing) |
+| `TZ` | `UTC` | Timezone for day/month rollovers and timestamps |
+| `LAN_IFACE` | `eth0` | Interface attached to the LAN |
+| `LAN_SUBNET` | `192.168.1.0/24` | Subnet to NAT and count |
+| `GATEWAY_IP` | `192.168.1.4` | Static IPv4 address of this host on `LAN_IFACE` |
+| `POLL_INTERVAL` | `60` | Seconds between counter flushes (min 5) |
+| `MINUTE_RETENTION_DAYS` | `7` | Days to keep `minute_usage` rows |
+| `HOURLY_RETENTION_DAYS` | `365` | Days to keep `hourly_usage` rows |
+| `BILLING_START_DAY` | `1` | Initial billing cycle start day (1 to 31), editable in the UI |
+| `WEB_HOST` | `0.0.0.0` | HTTPS bind address |
+| `WEB_PORT` | `8443` | HTTPS port (plain HTTP is never served) |
+| `DB_PATH` | `/data/traffic.db` | SQLite database path inside the container |
+| `TLS_CERT_FILE` | `/data/certs/server.crt` | TLS cert path (auto-generated if missing) |
 | `TLS_KEY_FILE` | `/data/certs/server.key` | TLS private key path (`0600`) |
-| `TLS_EXTRA_SANS` | *(empty)* | Extra OpenSSL SANs (e.g. `DNS:traffic.lan`) |
-| `AUTH_USERNAME` | `admin` | Dashboard login username |
-| `AUTH_PASSWORD_HASH` | *(required)* | PBKDF2-SHA256 hash generated by `lan-passwd` |
-| `AUTH_PASSWORD` | *(empty)* | Optional plaintext fallback (not recommended) |
-| `SESSION_TTL` | `604800` | Session cookie lifetime in seconds (default 7 days) |
-| `TRUST_PROXY` | `1` | Use `X-Real-IP` header for login rate limiting |
+| `TLS_EXTRA_SANS` | *(empty)* | Extra OpenSSL SANs, e.g. `DNS:traffic.lan` |
+| `AUTH_USERNAME` | `admin` | Login username |
+| `AUTH_PASSWORD_HASH` | *(required)* | PBKDF2-SHA256 hash from `lan-passwd` / `set-password.sh` |
+| `AUTH_PASSWORD` | *(empty)* | Plaintext fallback (avoid if you can) |
+| `SESSION_TTL` | `604800` | Session cookie lifetime in seconds (7 days) |
+| `TRUST_PROXY` | `1` | Read `X-Real-IP` for login rate limiting |
 
-## CLI Commands
+## CLI
 
 ```bash
-# Print usage report in the terminal
 docker exec lan-monitor lan-report today
 docker exec lan-monitor lan-report 7d
 docker exec lan-monitor lan-report 30d
 docker exec lan-monitor lan-report month
-docker exec lan-monitor lan-report billing      # current billing cycle
-docker exec lan-monitor lan-report billing:-1   # previous billing cycle
-docker exec lan-monitor lan-report 2026-12      # specific calendar month
+docker exec lan-monitor lan-report billing      # current cycle
+docker exec lan-monitor lan-report billing:-1   # previous cycle
+docker exec lan-monitor lan-report 2026-12
 docker exec lan-monitor lan-report all
 
-# Set or rotate the login password (updates .env, revokes sessions, reloads container)
-./set-password.sh
-./set-password.sh --user myuser   # also change username
-./set-password.sh --no-restart    # update .env only
+./set-password.sh                               # rotate password & revoke sessions
+./set-password.sh --user myuser                 # also change username
+./set-password.sh --no-restart                  # only edit .env
 
-# Revoke all active web sessions immediately
 docker exec lan-monitor python3 /app/lan_monitor.py revoke-sessions
-
-# Or generate a hash manually without modifying .env
 docker exec -it lan-monitor lan-passwd
-
-# Run container healthcheck manually
 docker exec lan-monitor python3 /app/lan_monitor.py healthcheck
-
-# Remove the nftables NAT/accounting table
 docker exec lan-monitor python3 /app/lan_monitor.py cleanup
 ```
 
-## Security & Secrets
+Passwords are hashed with PBKDF2-SHA256 (600k iterations). Session cookies are `HttpOnly`, `Secure`, `SameSite=Lax`, and stored hashed in SQLite. Don't commit `.env`, `data/`, `*.db*`, or TLS keys (`.gitignore` already excludes them).
 
-- Never commit `.env`, `data/`, SQLite databases (`*.db*`), or TLS private keys (`*.key`, `*.pem`, `*.crt`). They are all excluded in `.gitignore`.
-- The container **refuses to start** if neither `AUTH_PASSWORD_HASH` nor `AUTH_PASSWORD` is configured.
-- To rotate credentials: run `./set-password.sh` (updates `.env`, revokes all active sessions, and reloads the container).
-- To use your own certificate (e.g. Let's Encrypt or a local CA), mount or copy it to `TLS_CERT_FILE` and `TLS_KEY_FILE` and restart the container.
+## Caveats & rollback
 
-## Trade-offs & Rollback
+- If the gateway box goes down, any device using it as its DHCP gateway loses internet until it comes back or you point DHCP back at your router.
+- Packets go in and out of the same NIC twice ("router on a stick"), so peak throughput is roughly half your link speed (~450 to 500 Mbps on 1 Gbps Ethernet).
+- Devices behind it sit behind double NAT. Normal browsing and streaming don't care; port forwarding from the router to other LAN hosts gets messy.
 
-- **Single point of failure:** If this host powers off or crashes, DHCP clients using it as their gateway lose internet until it returns or you revert the router DHCP gateway.
-- **Throughput:** "Router-on-a-stick" sends each packet in and out of the same NIC twice, roughly halving peak link throughput (e.g. ~450–500 Mbps on a 1 Gbps NIC).
-- **Double NAT:** Normal browsing and streaming work fine; router-level port forwarding to other LAN devices won't apply cleanly while routed through this host.
+To undo everything:
 
-To roll back:
-1. Revert your router's DHCP Default Gateway (and any static devices) back to your router IP.
-2. Clean up `nftables` and stop the container:
+1. Point your router's DHCP Default Gateway (and any static clients) back at your router.
+2. Delete the `nftables` table and stop the container:
    ```bash
    docker exec lan-monitor python3 /app/lan_monitor.py cleanup
    docker-compose down
    ```
-3. Optionally remove `/etc/sysctl.d/99-lan-monitor.conf` and run `sudo sysctl --system`.
+3. Remove `/etc/sysctl.d/99-lan-monitor.conf` if you don't want forwarding left on, then run `sudo sysctl --system`.
 
 ## License
 
